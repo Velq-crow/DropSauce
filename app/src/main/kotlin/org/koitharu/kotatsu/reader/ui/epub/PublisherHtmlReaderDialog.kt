@@ -35,8 +35,8 @@ internal class PublisherHtmlReaderDialog(
 	onClosed: (Int) -> Unit,
 ) : Dialog(context, android.R.style.Theme_Material_Light_NoActionBar) {
 
-	private val resources = PublisherHtmlResources(chapters.map { it.archive }.distinct())
-	private val chapterUrls = chapters.map { resources.urlFor(it.archive, it.entry) }
+	private val epubResources = PublisherHtmlResources(chapters.map { it.archive }.distinct())
+	private val chapterUrls = chapters.map { epubResources.urlFor(it.archive, it.entry) }
 	private val chapterPositions = chapterUrls.mapIndexed { index, uri -> key(uri) to index }.toMap()
 	private var currentChapter = initialChapter.coerceIn(chapters.indices)
 	private val webView = WebView(context)
@@ -92,11 +92,11 @@ internal class PublisherHtmlReaderDialog(
 			}
 			webViewClient = object : WebViewClient() {
 				override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
-					resources.response(request.url, request.method)
+					epubResources.response(request.url, request.method)
 
 				override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
 					!request.isForMainFrame || chapterPositions[key(request.url)] == null ||
-						!resources.isLocal(request.url)
+						!epubResources.isLocal(request.url)
 
 				override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
 					chapterPositions[key(Uri.parse(url))]?.let {
@@ -111,7 +111,7 @@ internal class PublisherHtmlReaderDialog(
 			webView.stopLoading()
 			layout.removeView(webView)
 			webView.destroy()
-			resources.close()
+			epubResources.close()
 			onClosed(currentChapter)
 		}
 		openChapter(currentChapter)

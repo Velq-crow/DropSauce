@@ -153,6 +153,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	lateinit var tts: ReaderTts
 
 	private var chapters: List<NativeChapter> = emptyList()
+	private var publisherHtmlDialog: PublisherHtmlReaderDialog? = null
+	private var publisherHtmlChapter: Int? = null
 	private val chapterDividerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 	private val chapterDividerDecoration = object : RecyclerView.ItemDecoration() {
 		override fun onDrawOver(canvas: Canvas, parent: RecyclerView, state: RecyclerView.State) {
@@ -390,6 +392,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	override fun onDestroyView() {
+		publisherHtmlDialog?.dismiss()
+		publisherHtmlDialog = null
+		publisherHtmlChapter = null
 		ttsHighlightHost = null
 		viewBinding?.root?.removeCallbacks(rebuildRunnable)
 		highlightsJob?.cancel()
@@ -1472,6 +1477,30 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	override fun onZoomOut() {
 		viewBinding?.readerContainer?.zoomOut()
+	}
+
+	/** Experimental publisher-rendered mode; deliberately independent of native text locators. */
+	fun showPublisherHtml() {
+		if (publisherHtmlDialog != null) return
+		val local = chapters.mapNotNull { chapter ->
+			val uri = chapter.url.toUri()
+			val entry = uri.fragment
+			if (!uri.isZipUri() || entry.isNullOrBlank()) null else {
+				PublisherHtmlChapter(File(uri.schemeSpecificPart), entry, chapter.title)
+			}
+		}
+		if (local.isEmpty() || local.size != chapters.size) {
+			Toast.makeText(requireContext(), R.string.epub_html_local_only, Toast.LENGTH_SHORT).show()
+			return
+		}
+		val dialog = PublisherHtmlReaderDialog(
+			requireContext(), local, publisherHtmlChapter ?: currentLocator().chapter,
+		) { index ->
+			publisherHtmlChapter = index
+			publisherHtmlDialog = null
+		}
+		publisherHtmlDialog = dialog
+		dialog.show()
 	}
 
 	fun showBookSearch() {

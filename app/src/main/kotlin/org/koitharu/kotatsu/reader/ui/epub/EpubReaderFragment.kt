@@ -2118,6 +2118,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val html = publisherHtmlView != null || wantsHtml()
 		val untitled = getString(R.string.epub_untitled_chapter)
 		return withContext(Dispatchers.IO) {
+			if (!html && !isRemote) ensureChaptersLoaded(chapters.indices)
 			buildList {
 				for ((index, chapter) in chapters.withIndex()) {
 					if (size >= BookSearch.MAX_RESULTS) break
@@ -2125,11 +2126,15 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 					// Search the same text/offsets as HTML5 history. For remote novels
 					// search cached chapters and downloaded archives only, never fetch
 					// every online chapter. Local text extraction does not decode images.
-					val text: CharSequence = chapter.content ?: htmlTextMaps.get(index)?.sourceText
+					val text: CharSequence = if (!html) chapter.content ?: continue else
+						chapter.content ?: htmlTextMaps.get(index)?.sourceText
 						?: if (!isRemote || chapter.url.toUri().isZipUri()) {
 							runCatching { source?.loadHtml(chapter.url)?.let { parseChapter(chapter, it, loadImages = false) } }.getOrNull()
 								?: continue
 						} else continue
+					// Keep uncached search-result offsets valid when goTo clamps the
+					// locator before loading the target chapter's anchor map.
+					if (html) chapter.htmlTextLength = text.length
 					val offsets = ArrayList<Int>()
 					var searchFrom = 0
 					while (offsets.size < MAX_HITS_PER_CHAPTER) {

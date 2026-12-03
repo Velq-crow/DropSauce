@@ -2,7 +2,7 @@ package org.koitharu.kotatsu.reader.ui.epub
 
 import org.json.JSONObject
 
-/** A local chapter coordinate and text anchor. Native history remains backwards compatible. */
+/** In-memory layout information only. Persistent history uses native ReaderState. */
 internal data class PublisherReadingPosition(
 	val paged: Boolean,
 	val layout: String,
@@ -10,72 +10,124 @@ internal data class PublisherReadingPosition(
 	val anchor: Int = -1,
 	val inset: Double = 0.0,
 	val fraction: Double = 0.0,
+	val quote: String = "",
 ) {
 	fun json(): JSONObject = JSONObject()
 		.put("paged", paged).put("layout", layout).put("coordinate", coordinate)
-		.put("anchor", anchor).put("inset", inset).put("fraction", fraction)
+		.put("anchor", anchor).put("inset", inset).put("fraction", fraction).put("quote", quote)
 
-	companion object {
-		fun parse(value: JSONObject?): PublisherReadingPosition? {
-			if (value == null) return null
-			val coordinate = value.optDouble("coordinate", -1.0)
-			if (!coordinate.isFinite() || coordinate < 0 || coordinate > 100_000_000) return null
-			val fraction = value.optDouble("fraction", 0.0).takeIf { it.isFinite() } ?: 0.0
-			val inset = value.optDouble("inset", 0.0).takeIf { it.isFinite() } ?: 0.0
-			return PublisherReadingPosition(value.optBoolean("paged"), value.optString("layout"),
-				coordinate, value.optInt("anchor", -1).coerceAtLeast(-1), inset, fraction.coerceIn(0.0, 1.0))
-		}
-	}
+	fun textAnchor() = PublisherTextAnchor(anchor, quote)
 }
 
 /**
- * A text offset in DOM order survives wrapping, font changes and bionic spans.
- * Ignore injected headings, scripts and styles. Geometry remains the primary
- * restore mechanism when the layout has not changed (including image-only pages).
+ * One normalized text index per live chapter document. A WeakMap lets evicted
+ * iframes be collected. Rebuild only after DOM-changing style work. The page
+ * table is generated once during pagination, not on individual page turns.
  */
 internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
 (function(){
- function nodes(d){
-   const out=[],walker=d.createTreeWalker(d.body,NodeFilter.SHOW_TEXT);
-   let offset=0;
-   while(walker.nextNode()){
-     const n=walker.currentNode,p=n.parentElement;
-     if(!p||p.closest('script,style,svg,math,[data-dropsauce-chapter-heading]'))continue;
-     out.push({node:n,start:offset});offset+=n.length;
+ const cache=new WeakMap();
+ const ignored=/[\s\u200b\u2060\ufeff\u00ad\ufffc]/;
+ function invalidate(d){cache.delete(d);}
+ function index(d){
+   const old=cache.get(d);if(old)return old;
+   const list=[],byNode=new Map(),parts=[];
+   let length=0;
+   if(d.body){
+     const walker=d.createTreeWalker(d.body,NodeFilter.SHOW_TEXT);
+     while(walker.nextNode()){
+       const node=walker.currentNode,p=node.parentElement;
+       if(!p||p.closest('script,style,noscript,svg,math,[data-dropsauce-chapter-heading]'))continue;
+       const raw=node.nodeValue,offsets=[],chars=[];
+       for(let k=0;k<raw.length;k++)if(!ignored.test(raw[k])){offsets.push(k);chars.push(raw[k]);}
+       if(!offsets.length)continue;
+       const item={node,start:length,offsets};
+       list.push(item);byNode.set(node,item);
+       parts.push(chars.join(''));length+=offsets.length;
+     }
+   }
+   const result={list,byNode,text:parts.join('')};
+   cache.set(d,result);return result;
+ }
+ function lowerBound(a,v){
+   let lo=0,hi=a.length;
+   while(lo<hi){const m=(lo+hi)>>>1;if(a[m]<v)lo=m+1;else hi=m;}
+   return lo;
+ }
+ function anchor(idx,n,inset=0){
+   return {anchor:n,inset,quote:n>=0?idx.text.slice(n,n+40):''};
+ }
+ function match(idx,n,quote){
+   if(!idx.text.length||!Number.isInteger(n)||n<0)return -1;
+   n=Math.min(n,idx.text.length-1);
+   if(!quote||idx.text.startsWith(quote,n))return n;
+   for(const size of new Set([quote.length,Math.min(24,quote.length),Math.min(12,quote.length)])){
+     if(size<6&&size!==quote.length)continue;
+     const needle=quote.slice(0,size),before=idx.text.lastIndexOf(needle,n),after=idx.text.indexOf(needle,n);
+     const hit=before<0?after:after<0?before:n-before<=after-n?before:after;
+     if(hit>=0)return hit;
+   }
+   return n;
+ }
+ function rectAt(d,item,i){
+   const r=d.createRange(),k=item.offsets[i];
+   r.setStart(item.node,k);r.setEnd(item.node,k+1);
+   return r.getBoundingClientRect();
+ }
+ function locate(d,n,quote=''){
+   const idx=index(d),k=match(idx,n,quote);
+   if(k<0)return null;
+   let lo=0,hi=idx.list.length;
+   while(lo<hi){const m=(lo+hi)>>>1;if(idx.list[m].start+idx.list[m].offsets.length<=k)lo=m+1;else hi=m;}
+   const item=idx.list[lo];if(!item)return null;
+   const b=rectAt(d,item,k-item.start);
+   return b.height?{x:b.left,y:b.top}:null;
+ }
+ function capture(d,x,y,w,h,paged){
+   if(!d.body||!d.caretRangeFromPoint)return {anchor:-1,inset:0,quote:''};
+   const idx=index(d),limit=Math.min(h,180);
+   for(let dy=2;dy<limit;dy+=6){
+     for(const dx of [Math.min(24,w/3),w*.12,w*.25,w*.5,w*.8]){
+       const r=d.caretRangeFromPoint(x+dx,y+dy),item=r&&idx.byNode.get(r.startContainer);
+       if(!item)continue;
+       const k=Math.min(lowerBound(item.offsets,r.startOffset),item.offsets.length-1);
+       const b=rectAt(d,item,k);
+       if(!b.height||b.bottom<y-2||b.top>y+limit||b.right<x||b.left>x+w)continue;
+       // Pin the start of the visible line, not a random word near the probe.
+       let first=k;
+       while(first>0){
+         const prev=rectAt(d,item,first-1);
+         if(Math.abs(prev.top-b.top)>2||prev.right<x)break;
+         first--;
+       }
+       return anchor(idx,item.start+first,b.top-y);
+     }
+   }
+   return {anchor:-1,inset:0,quote:''};
+ }
+ function pages(d,width,count){
+   const idx=index(d),out=Array.from({length:count},()=>null);
+   if(!width||!count)return out;
+   const scroll=d.defaultView.scrollX;
+   const column=b=>Math.max(0,Math.min(count-1,Math.floor((b.left+scroll+1)/width)));
+   for(const item of idx.list){
+     const range=d.createRange();range.selectNodeContents(item.node);
+     const columns=new Set();
+     for(const b of range.getClientRects())if(b.width>0&&b.height>0)columns.add(column(b));
+     for(const p of columns){
+       if(out[p]!==null)continue;
+       // The text node can wrap across several columns; binary-search the
+       // first meaningful character of the requested column.
+       let lo=0,hi=item.offsets.length;
+       while(lo<hi){const m=(lo+hi)>>>1;if(column(rectAt(d,item,m))<p)lo=m+1;else hi=m;}
+       if(lo<item.offsets.length){
+         const b=rectAt(d,item,lo);
+         if(b.height&&column(b)===p)out[p]=anchor(idx,item.start+lo);
+       }
+     }
    }
    return out;
  }
- function capture(d,x,y,w,h,paged){
-   if(!d.body||!d.caretRangeFromPoint)return {anchor:-1,inset:0};
-   const list=nodes(d),byNode=new Map(list.map(e=>[e.node,e.start]));
-   // Sample the upper part of the visible column/scroll viewport, not the middle.
-   const limit=Math.min(h,180);
-   for(let dy=2;dy<limit;dy+=10){
-     for(const dx of [Math.min(24,w/3),w*.2,w*.5,w*.8]){
-       const r=d.caretRangeFromPoint(x+dx,y+dy);
-       if(!r||!byNode.has(r.startContainer))continue;
-       const n=r.startContainer,k=Math.min(r.startOffset,Math.max(0,n.length-1));
-       if(!n.length)continue;
-       r.setStart(n,k);r.setEnd(n,k+1);
-       const b=r.getBoundingClientRect();
-       if(!b.height||b.bottom<y-2||b.top>y+limit||b.right<x||b.left>x+w)continue;
-       return {anchor:byNode.get(n)+k,inset:b.top-y};
-     }
-   }
-   return {anchor:-1,inset:0};
- }
- function locate(d,anchor){
-   if(!Number.isInteger(anchor)||anchor<0||!d.body)return null;
-   for(const e of nodes(d)){
-     if(anchor<e.start+e.node.length){
-       const i=anchor-e.start,r=d.createRange();
-       r.setStart(e.node,i);r.setEnd(e.node,i+1);
-       const b=r.getBoundingClientRect();
-       return b.height?{x:b.left,y:b.top}:null;
-     }
-   }
-   return null;
- }
- return {capture,locate};
+ return {capture,locate,pages,invalidate};
 })()
 """

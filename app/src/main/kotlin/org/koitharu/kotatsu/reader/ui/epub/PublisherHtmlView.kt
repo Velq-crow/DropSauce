@@ -57,6 +57,7 @@ internal class PublisherHtmlView(
 	private val pageAnchorCache = android.util.LruCache<String, List<PublisherTextAnchor?>>(5)
 	private var singleAnchorQueued = false
 	private var initialRestore = true
+	private val startupCover = android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE)
 	private val startupTime = android.os.SystemClock.elapsedRealtime()
 	private fun startupLog(stage: String) {
 		if (initialRestore) android.util.Log.d("HtmlReaderStartup", "$stage: ${android.os.SystemClock.elapsedRealtime() - startupTime} ms")
@@ -101,8 +102,9 @@ internal class PublisherHtmlView(
 
 	init {
 		setTag(R.id.tag_epub_selectable_text, true)
-		// Do not display the initial unpositioned document (or a neighbour iframe).
-		alpha = 0f
+		// Keep Chromium drawing during restore. Alpha zero can suppress the
+		// compositor that applies the initial scroll. Cover the viewport instead.
+		foreground = startupCover
 		isHorizontalScrollBarEnabled = false
 		isVerticalScrollBarEnabled = false
 		settings.apply {
@@ -235,6 +237,7 @@ internal class PublisherHtmlView(
 		val oldContinuous = continuous
 		val oldChapter = visibleChapter
 		setBackgroundColor(background)
+		if (initialRestore) startupCover.color = background
 		scrollBackground = background
 		val changed = css != style || paged != paginated || rtl != rightToLeft || bionic != boldPrefixes
 		if (changed) {
@@ -270,7 +273,7 @@ internal class PublisherHtmlView(
 		if (initialRestore && ready && !disposed) {
 			startupLog("first positioned page ready")
 			initialRestore = false
-			alpha = 1f
+			foreground = null
 		}
 	}
 
@@ -278,6 +281,7 @@ internal class PublisherHtmlView(
 	private var scrollBackground = android.graphics.Color.WHITE
 
 	private fun openContinuous(index: Int, position: Double, saved: PublisherReadingPosition? = null) {
+		startupLog("requested index=$index fraction=$position anchor=${saved?.anchor}")
 		restorePosition = saved
 		capturedPosition = null
 		scrollOrigin = 0.0
@@ -353,6 +357,16 @@ internal class PublisherHtmlView(
 				if (seekTicket != scrollSeekGeneration) { queueSnapshot(); return@evaluateJavascript }
 				val result = runCatching { JSONObject(json) }.getOrNull()
 				val index = result?.optInt("chapter", -1) ?: -1
+				if (scrollSeekPending && index == visibleChapter && result != null && !result.optBoolean("ready")) {
+					// Some WebViews apply script scrolling on a later compositor frame.
+					// Once the native range exists, help the same request reach its target.
+					val wanted = result.optDouble("wanted", Double.NaN)
+					val viewport = result.optDouble("viewportWidth", 0.0)
+					if (wanted.isFinite() && viewport > 0 && width > 0) {
+						val pixels = (wanted * width / viewport).roundToInt().coerceAtLeast(0)
+						if (pixels <= maxScroll() + 2 && abs(scrollY - pixels) > 2) scrollTo(0, pixels.coerceAtMost(maxScroll()))
+					}
+				}
 				if (index in urls.indices && result != null && result.optBoolean("ready")) {
 					if (!scrollSeekPending || index == visibleChapter) {
 						visibleChapter = index

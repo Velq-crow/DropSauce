@@ -1539,7 +1539,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun htmlReaderState(web: PublisherHtmlView): ReaderState? {
 		val chapter = chapters.getOrNull(web.chapter) ?: return null
 		if (!web.hasStablePosition || htmlNavigationVersion != viewModel.epubNavigationVersion || htmlNavigationPending) {
-			return viewModel.getCurrentState()
+			return if (htmlNavigationVersion != viewModel.epubNavigationVersion) viewModel.epubNavigationTarget ?: viewModel.getCurrentState()
+			else viewModel.getCurrentState()
 		}
 		val offset = htmlOffset(web)
 		// If the current page is artwork-only or a new map has not arrived yet,
@@ -1563,7 +1564,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (offset == null && web.pageCount == 0 && old != null && old.chapterId == state.chapterId &&
 				ReaderState.decodeEpubOffset(old.scroll) != null) return
 			viewModel.onEpubProgressChanged(state.chapterId, offset ?: locator.offset,
-				(web.fraction * 1000).roundToInt(), web.pageIndex, web.pageCount, exactOffset = offset != null)
+				(web.fraction * 1000).roundToInt(), web.pageIndex, web.pageCount, exactOffset = offset != null, navigationVersion = htmlNavigationVersion)
 			return
 		}
 		val locator = currentLocator().clamped()

@@ -49,6 +49,43 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    if(withAnchor&&p.ready){try{Object.assign(p,textPosition.capture(f.contentDocument,0,coordinate,window.innerWidth,window.innerHeight,false));}catch(e){}}
    return p;
  }
+ // A chapter iframe is as tall as its entire content, not one reading screen.
+ // Resolve publisher viewport-height units against the outer reading viewport
+ // instead, or a 100vh illustration wrapper can grow every time we resize it.
+ const viewportUnit=/url\((?:[^()"']|"[^"]*"|'[^']*')*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(-?(?:\d*\.\d+|\d+\.?\d*))(svh|lvh|dvh|vh|svmin|lvmin|dvmin|vmin|svmax|lvmax|dvmax|vmax)\b/gi;
+ function pinViewportUnits(d,readerStyle){
+   const root=d.documentElement,w=window.innerWidth,h=window.innerHeight;
+   root.style.setProperty('--dropsauce-reader-vh',h/100+'px','important');
+   root.style.setProperty('--dropsauce-reader-vmin',Math.min(w,h)/100+'px','important');
+   root.style.setProperty('--dropsauce-reader-vmax',Math.max(w,h)/100+'px','important');
+   function rewrite(style){
+     if(!style)return;
+     for(const name of Array.from(style)){
+       const value=style.getPropertyValue(name);
+       const pinned=value.replace(viewportUnit,(token,n,unit)=>{
+         if(n===undefined)return token;
+         const kind=unit.toLowerCase().replace(/^[sld](?=v)/,'');
+         return 'calc('+n+' * var(--dropsauce-reader-'+kind+'))';
+       });
+       if(pinned!==value)style.setProperty(name,pinned,style.getPropertyPriority(name));
+     }
+   }
+   const seen=new Set();
+   function sheet(s){
+     if(!s||seen.has(s)||s.ownerNode===readerStyle)return;
+     seen.add(s);
+     try{rules(s.cssRules);}catch(e){}
+   }
+   function rules(list){
+     for(const rule of Array.from(list||[])){
+       rewrite(rule.style);
+       if(rule.styleSheet)sheet(rule.styleSheet);
+       if(rule.cssRules)rules(rule.cssRules);
+     }
+   }
+   for(const s of Array.from(d.styleSheets))sheet(s);
+   for(const el of d.querySelectorAll('[style]'))rewrite(el.style);
+ }
  function apply(f){
    if(!f._ready)return;
    try{
@@ -60,6 +97,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
      if(!st){st=d.createElementNS('http://www.w3.org/1999/xhtml','style');st.id='__dropsauce_style';(d.head||d.documentElement).appendChild(st);}
      const cap=Math.max(120,window.innerHeight-32);
      st.textContent=css+' html,body{height:auto!important;min-height:0!important;max-width:100%!important;overflow:hidden!important;box-sizing:border-box!important;} body{display:flow-root;} body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:'+cap+'px!important;height:auto!important;object-fit:contain!important;box-sizing:border-box!important;}';
+     pinViewportUnits(d,st);
      const existing=b.querySelectorAll('b[data-dropsauce-bionic]');
      if(!bionic){existing.forEach(e=>e.replaceWith(d.createTextNode(e.textContent)));if(existing.length)b.normalize();}
      else if(!existing.length){
@@ -85,10 +123,27 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  function measure(f){
    if(!f._ready || !f.isConnected)return;
    try{
-     const b=f.contentDocument.body;
+     const d=f.contentDocument,b=d.body;
      if(!b)return;
      const rect=b.getBoundingClientRect(), styles=f.contentWindow.getComputedStyle(b);
-     const measured=Math.ceil(Math.max(rect.bottom,rect.top+b.scrollHeight)+(parseFloat(styles.marginBottom)||0));
+     const viewport=f.contentWindow.innerHeight, margin=parseFloat(styles.marginBottom)||0;
+     // In quirks mode body.scrollHeight is at least the current iframe viewport.
+     // Counting that viewport as content makes the old height a minimum and
+     // adds the body margins again on every resize. Use intrinsic geometry;
+     // include genuine overflow, but not the artificial viewport floor.
+     let bottom=rect.bottom+margin;
+     if(d.compatMode==='BackCompat'){
+       if(b.scrollHeight>viewport+1)bottom=Math.max(bottom,b.scrollHeight);
+       else if(b.scrollHeight>rect.height+1){
+         const range=d.createRange();
+         range.selectNodeContents(b);
+         bottom=Math.max(bottom,range.getBoundingClientRect().bottom+margin);
+       }
+     }else{
+       bottom=Math.max(bottom,rect.top+b.scrollHeight+margin);
+     }
+     const measured=Math.ceil(bottom);
+     f._measurement={mode:d.compatMode,bodyHeight:rect.height,bodyScrollHeight:b.scrollHeight,viewport,measured};
      const h=Math.max(1,Math.min(2000000,measured)), old=f.offsetHeight;
      if(Math.abs(h-old)>1){
        textPosition.invalidateGeometry(f.contentDocument);
@@ -126,7 +181,10 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
          f._observer=new ResizeObserver(()=>measure(f));
          f._observer.observe(d.body);
        }
-       d.addEventListener('load',()=>measure(f),true);
+       d.addEventListener('load',e=>{
+         if(e.target?.localName==='link'||e.target?.localName==='style')pinViewportUnits(d,d.getElementById('__dropsauce_style'));
+         measure(f);
+       },true);
        d.fonts?.ready.then(()=>measure(f));
        // Measure again after the first layout pass even on older WebViews.
        requestAnimationFrame(()=>measure(f));
@@ -285,8 +343,9 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    return position(withAnchor);
  }
  window.addEventListener('resize',()=>{
-   if(lastHeight===window.innerHeight)return;
-   lastHeight=window.innerHeight;
+   const size=window.innerWidth+':'+window.innerHeight;
+   if(lastHeight===size)return;
+   lastHeight=size;
    frames.forEach(f=>{apply(f);measure(f);});
    updateTail();
  });
@@ -301,7 +360,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
          p.debug={frames:frames.size,hostY:window.scrollY,hostMax:Math.max(0,(doc.scrollingElement||doc.documentElement).scrollHeight-window.innerHeight),viewportHeight:window.innerHeight,
            currentReady:!!f?._ready,nextPresent:!!next,nextReady:!!next?._ready,nextHeight:next?.offsetHeight??-1,
            images:images.length,pendingImages:images.filter(img=>!img.complete).length,failedImages:images.filter(img=>img.complete&&img.naturalWidth===0).length,
-           restoring:!!target,restore:diagnosticRestore};
+           restoring:!!target,restore:diagnosticRestore,measurement:f?._measurement};
        }catch(e){}
      }
      return p;

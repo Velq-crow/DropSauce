@@ -1753,12 +1753,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (isPagedMode) {
 				// Use a compact, symmetric margin scale in HTML pagination. The WebView
 				// already excludes the persistent info bar, so don't reserve it again.
-				val pageVertical = (vertical / 2).coerceIn(0, 28)
-				append("html{overflow-x:auto!important;overflow-y:hidden!important;direction:ltr!important;margin:0!important;padding:0!important;overscroll-behavior:none!important;scroll-behavior:auto!important;}")
-				append("body{box-sizing:border-box!important;direction:ltr!important;margin:0!important;padding:" + pageVertical + "px " + margin + "px!important;height:100vh!important;min-height:0!important;max-height:none!important;width:100vw!important;min-width:0!important;max-width:none!important;column-count:1!important;column-width:auto!important;column-gap:" + (margin * 2) + "px!important;column-fill:auto!important;overflow:visible!important;overscroll-behavior:none!important;}")
+				val pageVertical = (vertical / 3).coerceIn(0, 18)
+				append("html{overflow-x:auto!important;overflow-y:hidden!important;direction:ltr!important;margin:0!important;padding:0!important;overscroll-behavior:none!important;scroll-behavior:auto!important;touch-action:none!important;}")
+				append("body{box-sizing:border-box!important;direction:ltr!important;margin:0!important;padding:" + pageVertical + "px " + margin + "px!important;height:var(--dropsauce-page-height,100vh)!important;min-height:0!important;max-height:none!important;width:100vw!important;min-width:0!important;max-width:none!important;column-count:1!important;column-width:auto!important;column-gap:" + (margin * 2) + "px!important;column-fill:auto!important;overflow:visible!important;overscroll-behavior:none!important;touch-action:none!important;}")
 				append("body p{orphans:2;widows:2;}")
-				if (!publisher) append("body :is(p,div,section,article){break-inside:auto!important;}")
-				append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:calc(100vh - " + (pageVertical * 2 + 8) + "px)!important;break-inside:avoid;}")
+				if (!publisher) append("body :is(p,div,section,article){break-inside:auto!important;orphans:1!important;widows:1!important;}")
+				append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:calc(var(--dropsauce-page-height,100vh) - " + (pageVertical * 2 + 8) + "px)!important;break-inside:avoid;}")
 				append("body :is(table,figure){max-width:100%!important;break-inside:avoid;}")
 			} else if (!publisher) {
 				append("body{box-sizing:border-box!important;margin:0!important;padding:" + vertical + "px " + margin + "px!important;}")

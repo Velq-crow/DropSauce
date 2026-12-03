@@ -31,6 +31,8 @@ internal class PublisherHtmlView(
 	private val scrollUrl = chapters.firstOrNull()?.let { epubResources.urlFor(it.archive, PublisherHtmlResources.SCROLL_DOCUMENT_PATH) }
 	private val singleArchive = chapters.map { it.archive }.distinct().size == 1
 	private val scrollUrls = JSONArray(urls.map { it.toString() }).toString()
+	private val chapterTitles = originalIndices.map { chapters[it].title }
+	private val scrollTitles = JSONArray(chapterTitles).toString()
 	private var scrollHostLoaded = false
 	private var scrollHostOpening = false
 	private var scrollHostInitializing = false
@@ -204,7 +206,7 @@ internal class PublisherHtmlView(
 		if (scrollHostInitializing) return
 		scrollHostInitializing = true
 		val ticket = revision
-		val script = PUBLISHER_SCROLL_SCRIPT + "\nwindow.dsReader.init(" + scrollUrls + "," + visibleChapter + "," +
+		val script = PUBLISHER_SCROLL_SCRIPT + "\nwindow.dsReader.init(" + scrollUrls + "," + scrollTitles + "," + visibleChapter + "," +
 			scrollFraction + "," + JSONObject.quote(css) + "," + JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + "); true;"
 		evaluateJavascript(script) { result ->
 			if (disposed || ticket != revision || !continuous) return@evaluateJavascript
@@ -279,6 +281,7 @@ internal class PublisherHtmlView(
 		pending = position
 		val ticket = ++revision
 		val styleText = JSONObject.quote(css)
+		val titleText = JSONObject.quote(chapterTitles.getOrNull(visibleChapter).orEmpty())
 		val script = """
 			(function(){
 				const ns='http://www.w3.org/1999/xhtml';
@@ -289,6 +292,7 @@ internal class PublisherHtmlView(
 				const body=document.body;
 				if(!body)return;
 				${PUBLISHER_COMMENT_FOOTER_SCRIPT}(body);
+				${PUBLISHER_READING_ENHANCEMENTS_SCRIPT}(body,$titleText);
 				const existing=body.querySelectorAll('b[data-dropsauce-bionic]');
 				if(!$bionic){
 					existing.forEach(e=>e.replaceWith(document.createTextNode(e.textContent)));
@@ -298,7 +302,7 @@ internal class PublisherHtmlView(
 					const nodes=[];
 					while(walker.nextNode()){
 						const n=walker.currentNode,p=n.parentElement;
-						if(p && !p.closest('svg,math,script,style,pre,code,ruby,rt,textarea,button'))nodes.push(n);
+						if(p && !p.closest('svg,math,script,style,pre,code,ruby,rt,textarea,button,[data-dropsauce-chapter-heading],[data-dropsauce-scene-break]'))nodes.push(n);
 					}
 					for(const n of nodes){
 						const re=/[A-Za-z]+/g,t=n.nodeValue,f=document.createDocumentFragment();

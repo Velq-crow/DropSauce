@@ -158,6 +158,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private var chapters: List<NativeChapter> = emptyList()
 	private var publisherHtmlView: PublisherHtmlView? = null
 	private var htmlSourceFailed = false
+	// Text tools still use native selection/TTS for this reader session only.
+	private var nativeTextToolsRequested = false
 	private val htmlTextMaps = android.util.LruCache<Int, PublisherNativeTextMap>(7)
 	private var htmlNavigationVersion = Long.MIN_VALUE
 	private var htmlNavigationPending = false
@@ -215,32 +217,15 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	override fun onViewBindingCreated(binding: FragmentReaderEpubBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
 		binding.root.post(::updateTopClearances)
-		settings.observeAsFlow(AppSettings.KEY_EPUB_HTML_RENDERER) { isEpubHtmlRendererEnabled }
-			.observe(viewLifecycleOwner) {
-				htmlSourceFailed = false
-				if (chapters.isNotEmpty()) renderMode(currentLocator())
-			}
-		settings.observeAsFlow(AppSettings.KEY_EPUB_HIDE_TABLE_OF_CONTENTS) { isEpubHideTableOfContentsEnabled }
-			.observe(viewLifecycleOwner) {
-				val web = publisherHtmlView ?: return@observe
-				if (chapters.none { it.isTableOfContents }) return@observe
-				val locator = currentLocator()
-				val position = web.precisePosition()
-				destroyHtmlView()
-				renderMode(locator, htmlPosition = position)
-			}
 		viewLifecycleOwner.lifecycleScope.launch {
 			settings.observeChanges().collect { key ->
 				val bookId = viewModel.getMangaOrNull()?.id ?: return@collect
-				if (key == null || key == AppSettings.KEY_EPUB_BOOK_CHAPTER_TITLE + bookId ||
-					key == AppSettings.KEY_EPUB_BOOK_SCENE_BREAK + bookId) {
+				if (key == null || key == AppSettings.KEY_EPUB_BOOK_CHAPTER_TITLE + bookId) {
 					if (publisherHtmlView != null) updateHtmlStyle()
 					else if (chapters.isNotEmpty()) refreshReader(currentLocator())
 				}
 			}
 		}
-		settings.observeAsFlow(AppSettings.KEY_EPUB_HIDE_CHAPTER_COMMENTS) { isEpubHideChapterCommentsEnabled }
-			.observe(viewLifecycleOwner) { updateHtmlStyle() }
 		viewModel.isHighlightPicking.observe(viewLifecycleOwner) { if (it) useNativeForTextTools() }
 		settings.observeAsFlow(AppSettings.KEY_EPUB_THEME) { epubTheme }
 			.observe(viewLifecycleOwner) {
@@ -1150,8 +1135,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private val nativeChapterTitlesEnabled get() =
 		viewModel.getMangaOrNull()?.id?.let(settings::isEpubChapterTitleEnabled) == true
-	private val nativeSceneBreaksEnabled get() =
-		viewModel.getMangaOrNull()?.id?.let(settings::isEpubSceneBreakEnabled) == true
+	private val nativeSceneBreaksEnabled get() = true
 
 	private fun nativeContentWidth(): Int {
 		val padding = (effectiveHorizontalPadding * resources.displayMetrics.density).toInt()
@@ -1725,7 +1709,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		viewBinding?.readerContainer?.zoomOut()
 	}
 
-	private fun wantsHtml() = settings.isEpubHtmlRendererEnabled && !htmlSourceFailed && chapters.isNotEmpty() &&
+	private fun wantsHtml() = !nativeTextToolsRequested && !htmlSourceFailed && chapters.isNotEmpty() &&
 		chapters.all { chapter ->
 			val uri = chapter.url.toUri()
 			if (uri.isZipUri()) !uri.fragment.isNullOrBlank()
@@ -1796,7 +1780,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			viewBinding?.readerContainer?.isVerticalReadingMode = true
 			val web = PublisherHtmlView(requireContext(), documents,
 				File(requireContext().filesDir, AppSettings.EPUB_CUSTOM_FONT_FILE), ::onHtmlProgress,
-				if (settings.isEpubHideTableOfContentsEnabled) chapters.indices.filter { chapters[it].isTableOfContents }.toSet() else emptySet(),
+				chapters.indices.filter { chapters[it].isTableOfContents }.toSet(),
 				animatePages = { isAnimationEnabled() }, remote = remote, downloaded = downloaded)
 			publisherHtmlView = web
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
@@ -1864,7 +1848,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun useNativeForTextTools() {
 		if (publisherHtmlView == null) return
 		val locator = currentLocator()
-		settings.isEpubHtmlRendererEnabled = false
+		nativeTextToolsRequested = true
 		renderMode(locator)
 	}
 
@@ -1879,7 +1863,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val publisher = settings.isEpubPublisherStyleEnabled
 		val bookId = viewModel.getMangaOrNull()?.id
 		val showChapterTitles = bookId?.let(settings::isEpubChapterTitleEnabled) == true
-		val formatSceneBreaks = bookId?.let(settings::isEpubSceneBreakEnabled) == true
 		val family = settings.epubFontFamily.substringBefore(',').trim().trim('\'', '"')
 		val font = when (family) {
 			EPUB_FONT_CUSTOM -> "DropSauceCustom, serif"
@@ -1912,7 +1895,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			append("html{background-color:$bg!important;color:$fg!important;color-scheme:" + (if (dark) "dark}" else "light}"))
 			append("body{background-color:$bg!important;color:$fg!important;}")
 			append("::selection{background:$highlight;color:$fg}")
-			if (settings.isEpubHideChapterCommentsEnabled) append(PUBLISHER_HIDE_COMMENT_FOOTER_CSS)
+			append(PUBLISHER_HIDE_COMMENT_FOOTER_CSS)
 			// Publisher dimensions must never make artwork wider or taller than the reading viewport.
 			append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:calc(100vh - 32px)!important;height:auto!important;object-fit:contain!important;box-sizing:border-box!important;}")
 			append("body :is(figure,picture){max-width:100%!important;box-sizing:border-box!important;}")
@@ -1947,7 +1930,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (isRtlPagedMode) append("body :is(p,li,blockquote,h1,h2,h3,h4,h5,h6){direction:rtl;}")
 			if (!isPagedMode && settings.isEpubChapterDividerEnabled) append("body{border-bottom:1px solid $fg;}")
 			append(if (showChapterTitles) PUBLISHER_CHAPTER_HEADING_SHOWN_CSS else PUBLISHER_CHAPTER_HEADING_HIDDEN_CSS)
-			if (formatSceneBreaks) append(PUBLISHER_SCENE_BREAK_CSS)
+			append(PUBLISHER_SCENE_BREAK_CSS)
 		}
 		viewBinding?.root?.setBackgroundColor(backgroundColor)
 		viewBinding?.readerContainer?.setBackgroundColor(backgroundColor)

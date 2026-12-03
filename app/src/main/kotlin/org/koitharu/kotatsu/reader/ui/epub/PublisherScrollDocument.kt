@@ -197,7 +197,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    if(!Number.isFinite(coordinate)||(coordinate<=0&&!matched&&t.fraction>0))coordinate=h*t.fraction;
    return Math.max(0,Math.min(i===urls.length-1?h:Math.max(0,h-2),coordinate));
  }
- function attemptSeek(){
+ function attemptSeek(verify=false){
    const t=target;
    if(!t)return false;
    const f=frames.get(t.index);
@@ -216,7 +216,8 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
      scrollY(wanted);
      return false;
    }
-   // Only a verified position may release the initial loading cover.
+   // Only a verified snapshot may release the initial loading cover.
+   if(!verify)return false;
    lastRestore={requestedFraction:t.fraction,requestedAnchor:t.position?.anchor,wanted:coordinate,actual:window.scrollY-top(f),height:f.offsetHeight};
    target=null;
    if(starting){starting=false;initialBufferPending=true;}
@@ -244,7 +245,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    if(!restoring&&p.ready&&!target&&!starting)seek(p.chapter,p.fraction,{anchor:p.anchor,inset:p.inset,quote:p.quote});
  }
  function snapshot(withAnchor=false){
-   if(target)attemptSeek();
+   if(target)attemptSeek(true);
    if(target||starting)return {chapter:target?target.index:active,fraction:target?target.fraction:0,ready:false,
      wanted:target?.wanted,coordinate:target?.coordinate,viewportWidth:window.innerWidth,chapterHeight:target?.height};
    const p=position();

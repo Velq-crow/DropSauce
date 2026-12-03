@@ -1,22 +1,8 @@
 package org.koitharu.kotatsu.reader.ui.epub
 
-import android.app.Dialog
-import android.content.Context
-import android.graphics.Color
 import android.net.Uri
-import android.text.TextUtils
-import android.view.Gravity
-import android.view.ViewGroup
 import android.webkit.MimeTypeMap
-import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.Button
-import android.widget.LinearLayout
-import androidx.appcompat.app.AlertDialog
-import org.koitharu.kotatsu.R
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.Locale
@@ -25,125 +11,11 @@ import java.util.zip.ZipFile
 internal data class PublisherHtmlChapter(val archive: File, val entry: String, val title: String)
 
 /**
- * Proof of concept: one WebView, one chapter at a time, original bytes from the EPUB.
- * The native reader remains available and keeps its own text-offset-based reading state.
- */
-internal class PublisherHtmlReaderDialog(
-	context: Context,
-	private val chapters: List<PublisherHtmlChapter>,
-	initialChapter: Int,
-	onClosed: (Int) -> Unit,
-) : Dialog(context, android.R.style.Theme_Material_Light_NoActionBar) {
-
-	private val epubResources = PublisherHtmlResources(chapters.map { it.archive }.distinct())
-	private val chapterUrls = chapters.map { epubResources.urlFor(it.archive, it.entry) }
-	private val chapterPositions = chapterUrls.mapIndexed { index, uri -> key(uri) to index }.toMap()
-	private var currentChapter = initialChapter.coerceIn(chapters.indices)
-	private val webView = WebView(context)
-	private val chapterButton = Button(context)
-	private val previousButton = Button(context)
-	private val nextButton = Button(context)
-	private val closeButton = Button(context)
-
-	init {
-		val controls = LinearLayout(context).apply {
-			orientation = LinearLayout.HORIZONTAL
-			gravity = Gravity.CENTER_VERTICAL
-		}
-		previousButton.setText(R.string.epub_html_previous)
-		nextButton.setText(R.string.epub_html_next)
-		closeButton.setText(android.R.string.cancel)
-		chapterButton.apply {
-			isSingleLine = true
-			ellipsize = TextUtils.TruncateAt.END
-			setOnClickListener {
-				AlertDialog.Builder(context)
-					.setTitle(R.string.epub_html_chapters)
-					.setItems(chapters.map { it.title }.toTypedArray()) { _, index -> openChapter(index) }
-					.show()
-			}
-		}
-		previousButton.setOnClickListener { openChapter(currentChapter - 1) }
-		nextButton.setOnClickListener { openChapter(currentChapter + 1) }
-		closeButton.setOnClickListener { dismiss() }
-		controls.addView(previousButton)
-		controls.addView(chapterButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-		controls.addView(nextButton)
-		controls.addView(closeButton)
-		val layout = LinearLayout(context).apply {
-			orientation = LinearLayout.VERTICAL
-			addView(controls, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-			addView(webView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-		}
-		webView.apply {
-			setBackgroundColor(Color.WHITE)
-			settings.apply {
-				javaScriptEnabled = false
-				allowFileAccess = false
-				allowContentAccess = false
-				domStorageEnabled = false
-				mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-				setSupportMultipleWindows(false)
-				setGeolocationEnabled(false)
-				setSupportZoom(true)
-				builtInZoomControls = true
-				displayZoomControls = false
-				useWideViewPort = false
-			}
-			webViewClient = object : WebViewClient() {
-				override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
-					epubResources.response(request.url, request.method)
-
-				override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-					!request.isForMainFrame || chapterPositions[key(request.url)] == null ||
-						!epubResources.isLocal(request.url)
-
-				override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-					chapterPositions[key(Uri.parse(url))]?.let {
-						currentChapter = it
-						updateControls()
-					}
-				}
-			}
-		}
-		setContentView(layout)
-		setOnDismissListener {
-			webView.stopLoading()
-			layout.removeView(webView)
-			webView.destroy()
-			epubResources.close()
-			onClosed(currentChapter)
-		}
-		openChapter(currentChapter)
-	}
-
-	override fun show() {
-		super.show()
-		window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-	}
-
-	private fun openChapter(index: Int) {
-		if (index !in chapters.indices) return
-		currentChapter = index
-		updateControls()
-		webView.loadUrl(chapterUrls[index].toString())
-	}
-
-	private fun updateControls() {
-		chapterButton.text = chapters[currentChapter].title
-		previousButton.isEnabled = currentChapter > 0
-		nextButton.isEnabled = currentChapter < chapters.lastIndex
-	}
-
-	private fun key(uri: Uri): String = uri.host.orEmpty() + uri.path.orEmpty()
-}
-
-/**
  * Each archive has its own synthetic HTTPS origin. Relative and root-relative links resolve as
  * usual, but no URL is ever fetched from the network or mapped onto the device filesystem.
  * Zip streams are opened on WebView's request thread and closed by WebView after consumption.
  */
-internal class PublisherHtmlResources(private val archives: List<File>) : java.io.Closeable {
+internal class PublisherHtmlResources(private val archives: List<File>, private val customFont: File? = null) : java.io.Closeable {
 	private val lock = Any()
 	private val opened = HashMap<Int, ZipFile>()
 	private var closed = false
@@ -169,6 +41,12 @@ internal class PublisherHtmlResources(private val archives: List<File>) : java.i
 		val entryName = safeEntry(uri.path) ?: return error(404, "Not Found")
 		return synchronized(lock) {
 			if (closed) return@synchronized error(404, "Not Found")
+			if (entryName == CUSTOM_FONT_PATH) {
+				val font = customFont?.takeIf { it.isFile && it.length() in 1..MAX_RESOURCE_BYTES }
+				return@synchronized runCatching {
+					if (font == null) error(404, "Not Found") else WebResourceResponse("font/ttf", null, 200, "OK", headers, font.inputStream())
+				}.getOrElse { error(404, "Not Found") }
+			}
 			runCatching {
 				val zip = opened.getOrPut(index) { ZipFile(archives[index]) }
 				val entry = zip.getEntry(entryName) ?: zip.getEntry("/" + entryName)
@@ -195,6 +73,7 @@ internal class PublisherHtmlResources(private val archives: List<File>) : java.i
 	)
 
 	companion object {
+		internal const val CUSTOM_FONT_PATH = "__dropsauce_reader_internal__/custom-font.ttf"
 		private const val MAX_RESOURCE_BYTES = 64L * 1024 * 1024
 		private fun host(index: Int) = "epub-" + index + ".invalid"
 		private val headers = mapOf(

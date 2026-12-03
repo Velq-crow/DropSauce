@@ -11,7 +11,7 @@
     <string name="epub_hide_table_of_contents" translatable="false">Hide table of contents</string>
     <string name="epub_hide_table_of_contents_summary" translatable="false">Skip standalone contents pages in the HTML5 reader. The chapter navigation menu stays available.</string>
     <string name="epub_book_chapter_title" translatable="false">Show chapter titles</string>
-    <string name="epub_book_chapter_title_summary" translatable="false">Add missing chapter headings in the HTML5 reader. Saved for this novel.</string>
+    <string name="epub_book_chapter_title_summary" translatable="false">Add missing chapter headings in either reader. Saved for this novel.</string>
     <string name="epub_book_scene_break" translatable="false">Format scene breaks as lines</string>
     <string name="epub_book_scene_break_summary" translatable="false">Display standalone ** or *** as inset dividers. Saved for this novel.</string>
 </resources>

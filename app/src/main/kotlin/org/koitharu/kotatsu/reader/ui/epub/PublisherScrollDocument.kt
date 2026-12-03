@@ -341,6 +341,17 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    else if(!initialBufferPending)windowFor(t.index);
    return true;
  }
+ // Interactive slider navigation must not arm the restoration target.
+ // Return live iframe geometry for one native scrollTo, leaving Chromium's
+ // current inertial scrolling alone rather than repeatedly pinning a target.
+ function sliderTarget(i,fraction){
+   if(target||starting)return null;
+   const f=frames.get(i);
+   if(!f?._ready)return null;
+   const coordinate=desiredCoordinate(f,{index:i,fraction,position:null});
+   const root=doc.scrollingElement||doc.documentElement;
+   return {y:Math.min(top(f)+coordinate,Math.max(0,root.scrollHeight-window.innerHeight)),viewportWidth:window.innerWidth};
+ }
  function seek(i,fraction,saved=null){
    if(i<0||i>=urls.length)return;
    if(!frames.has(i)){
@@ -397,7 +408,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  });
  window.dsReader={
    init(list,chapterTitles,i,fraction,s,background,bold,saved=null,stableLayout=false){urls=list;titles=chapterTitles;css=s;bg=background;bionic=bold;verifyLayout=stableLayout;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction,saved);},
-   style,seek,setDecorations,selectedRange,pointAt,clearSelection,followSpoken,snapshot(withAnchor=false,diagnostics=false){
+   style,seek,sliderTarget,setDecorations,selectedRange,pointAt,clearSelection,followSpoken,snapshot(withAnchor=false,diagnostics=false){
      const p=snapshot(withAnchor);
      if(diagnostics){
        try{

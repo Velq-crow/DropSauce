@@ -133,12 +133,17 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
      // include genuine overflow, but not the artificial viewport floor.
      let bottom=rect.bottom+margin;
      if(d.compatMode==='BackCompat'){
+       // The body rectangle can also be floored at the iframe viewport in
+       // BackCompat documents. Measure actual child geometry in that case.
+       const range=d.createRange();
+       range.selectNodeContents(b);
+       const end=range.getBoundingClientRect().bottom;
+       const extra=(parseFloat(styles.paddingBottom)||0)+(parseFloat(styles.borderBottomWidth)||0)+margin;
+       const last=b.lastElementChild,lastMargin=last?parseFloat(f.contentWindow.getComputedStyle(last).marginBottom)||0:0;
+       const intrinsic=Math.max(rect.top+(parseFloat(styles.paddingTop)||0)+(parseFloat(styles.borderTopWidth)||0),
+         end+Math.max(0,lastMargin))+extra;
+       bottom=rect.height>=viewport-rect.top-margin-1&&rect.bottom<=viewport+1?intrinsic:Math.max(bottom,intrinsic);
        if(b.scrollHeight>viewport+1)bottom=Math.max(bottom,b.scrollHeight);
-       else if(b.scrollHeight>rect.height+1){
-         const range=d.createRange();
-         range.selectNodeContents(b);
-         bottom=Math.max(bottom,range.getBoundingClientRect().bottom+margin);
-       }
      }else{
        bottom=Math.max(bottom,rect.top+b.scrollHeight+margin);
      }

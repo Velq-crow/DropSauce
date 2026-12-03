@@ -47,6 +47,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    try{
      const d=f.contentDocument,b=d.body;
      if(!b)return;
+     ${PUBLISHER_COMMENT_FOOTER_SCRIPT}(b);
      let st=d.getElementById('__dropsauce_style');
      if(!st){st=d.createElementNS('http://www.w3.org/1999/xhtml','style');st.id='__dropsauce_style';(d.head||d.documentElement).appendChild(st);}
      const cap=Math.max(120,window.innerHeight-32);

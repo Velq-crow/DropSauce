@@ -1068,7 +1068,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val height = (viewHeight - verticalTop - verticalBottom - bottomSafety).coerceAtLeast(1)
 		val result = ArrayList<NativePage>()
 		range.forEach { chapterIndex ->
-			val chapterText = styledChapterText(chapterIndex, width)
+			val chapterText = styledChapterText(chapterIndex)
+			val headingHeight = nativeHeading(chapterIndex, paint, width)?.height ?: 0
 			val layout = StaticLayout.Builder.obtain(chapterText, 0, chapterText.length, paint, width)
 				.setAlignment(textAlignment)
 				.setTextDirection(if (isRtlPagedMode) TextDirectionHeuristics.RTL else TextDirectionHeuristics.FIRSTSTRONG_LTR)
@@ -1082,7 +1083,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			var start = 0
 			while (start < chapterText.length) {
 				val firstLine = layout.getLineForOffset(start)
-				val bottom = (layout.getLineTop(firstLine) + height).coerceAtMost(layout.height)
+				// Only the first page reserves space for the separate chapter heading.
+				val bodyHeight = if (start == 0) (height - headingHeight).coerceAtLeast(1) else height
+				val bottom = (layout.getLineTop(firstLine) + bodyHeight).coerceAtMost(layout.height)
 				val lastLine = layout.getLineForVertical((bottom - 1).coerceAtLeast(0))
 				val end = layout.getLineEnd(lastLine).coerceAtLeast(start + 1).coerceAtMost(chapterText.length)
 				result += NativePage(chapterIndex, start, end)
@@ -1117,10 +1120,24 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun nativeContentWidth(): Int {
 		val padding = (effectiveHorizontalPadding * resources.displayMetrics.density).toInt()
-		return ((viewBinding?.readerContainer?.width ?: resources.displayMetrics.widthPixels) - 2 * padding).coerceAtLeast(1)
+		val width = viewBinding?.readerContainer?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+		return (width - 2 * padding).coerceAtLeast(1)
 	}
 
-	private fun styledChapterText(chapterIndex: Int, contentWidth: Int = nativeContentWidth()): Spanned {
+	private fun nativeHeading(chapterIndex: Int, paint: TextPaint, width: Int): NativeChapterHeading? {
+		if (!nativeChapterTitlesEnabled) return null
+		val chapter = chapters[chapterIndex]
+		val title = NativeReadingEnhancements.missingTitle(chapter.title, chapter.text, chapter.isTableOfContents)
+			?: return null
+		return NativeChapterHeading(title, paint, width)
+	}
+
+	private fun bindNativeHeading(textView: TextView, chapterIndex: Int, firstPage: Boolean) {
+		val heading = if (firstPage) nativeHeading(chapterIndex, textView.paint, nativeContentWidth()) else null
+		(textView as? EpubSelectableTextView)?.setChapterHeading(heading)
+	}
+
+	private fun styledChapterText(chapterIndex: Int): Spanned {
 		val chapter = chapters[chapterIndex]
 		val text = SpannableString(chapter.text)
 		text.getSpans(0, text.length, ForegroundColorSpan::class.java).forEach(text::removeSpan)
@@ -1138,16 +1155,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				val end = range.last + 1
 				text.setSpan(NativeSceneMarkerSpan(), range.first, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
 				text.setSpan(NativeSceneLineSpan(resources.displayMetrics.density), range.first, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-			}
-		}
-		if (nativeChapterTitlesEnabled && text.isNotEmpty()) {
-			NativeReadingEnhancements.missingTitle(chapter.title, text, chapter.isTableOfContents)?.let { title ->
-				val titlePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
-					textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics) * effectiveFontSize / 100f
-					typeface = readerTypeface
-					color = foregroundColor
-				}
-				text.setSpan(NativeChapterHeadingSpan(title, titlePaint, contentWidth), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
 			}
 		}
 		highlights.forEach { bookmark ->
@@ -1483,7 +1490,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			// A failed chapter's error card has no text to point into: its start is where we are
 			if (child !is TextView) return Locator(index, 0)
 			val layout = child.layout ?: return lastLocator
-			val visibleOffset = (recycler.paddingTop - child.top).coerceIn(0, layout.height)
+			val headingHeight = (child as? EpubSelectableTextView)?.chapterHeadingHeight ?: 0
+			val visibleOffset = (recycler.paddingTop - child.top - headingHeight).coerceIn(0, layout.height)
 			val charOffset = layout.getLineStart(layout.getLineForVertical(visibleOffset))
 			return Locator(index, charOffset).clamped()
 		}
@@ -1606,7 +1614,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 					val margin = ((viewport - (bottom - top)) / 2).coerceAtLeast(0)
 					recycler.scrollBy(0, textView.totalPaddingTop + top - margin)
 				} else {
-					recycler.scrollBy(0, top)
+					val headingHeight = (textView as? EpubSelectableTextView)?.chapterHeadingHeight ?: 0
+					recycler.scrollBy(0, top + if (top > 0) headingHeight else 0)
 				}
 			}
 			restoring = false
@@ -1892,6 +1901,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				is TextHolder -> {
 					applyTextStyle(holder.text, false)
 					holder.text.tag = TextLocation(position, 0)
+					bindNativeHeading(holder.text, position, true)
 					holder.text.text = styledChapterText(position)
 				}
 			}
@@ -1918,6 +1928,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			val chapterText = styledChapterText(page.chapter)
 			val visibleStart = (page.start until page.end).firstOrNull { !chapterText[it].isWhitespace() } ?: page.end
 			applyTextStyle(holder.text, true)
+			bindNativeHeading(holder.text, page.chapter, page.start == 0)
 			holder.text.tag = TextLocation(page.chapter, visibleStart)
 			holder.text.text = chapterText.subSequence(visibleStart, page.end)
 		}
@@ -1988,6 +1999,16 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private class EpubSelectableTextView(context: Context) : AppCompatTextView(
 		ContextThemeWrapper(context, R.style.ThemeOverlay_Kotatsu_EpubSelectableText),
 	) {
+		private var chapterHeading: NativeChapterHeading? = null
+		val chapterHeadingHeight: Int get() = chapterHeading?.height ?: 0
+
+		// Called immediately after applyTextStyle resets the normal padding on every bind.
+		fun setChapterHeading(heading: NativeChapterHeading?) {
+			chapterHeading = heading
+			setPadding(paddingLeft, paddingTop + chapterHeadingHeight, paddingRight, paddingBottom)
+			invalidate()
+		}
+
 		private val selectionBackgroundColor = highlightColor
 		private var selectionBackgroundSpan: SelectionBackgroundSpan? = null
 		private var suppressDoubleTap = false
@@ -2016,6 +2037,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 
 		override fun onDraw(canvas: Canvas) {
+			chapterHeading?.draw(canvas, currentTextColor, compoundPaddingLeft,
+				paddingTop - chapterHeadingHeight, (width - compoundPaddingLeft - compoundPaddingRight).coerceAtLeast(1))
 			val justified = compatJustifiedLayout() ?: return super.onDraw(canvas)
 			// What TextView.onDraw does for this view (top gravity, no drawables, never scrolled), minus
 			// drawing its own unjustified layout. Selection is our LineBackgroundSpan, so it draws too.

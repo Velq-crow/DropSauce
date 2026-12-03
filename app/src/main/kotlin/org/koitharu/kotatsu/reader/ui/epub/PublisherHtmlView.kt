@@ -5,6 +5,10 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.net.Uri
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
+import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
@@ -23,6 +27,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** One local-only Chromium surface, reused for the lifetime of the reader. */
+internal data class PublisherHtmlTextSelection(val chapter: Int, val start: PublisherTextAnchor, val end: PublisherTextAnchor, val text: String)
+internal data class PublisherHtmlTextPoint(val chapter: Int, val anchor: PublisherTextAnchor)
+
 internal class PublisherHtmlView(
 	context: Context,
 	chapters: List<PublisherHtmlChapter>,
@@ -105,6 +112,12 @@ internal class PublisherHtmlView(
 	private var chapterTransition: PublisherChapterTransition? = null
 	private var chapterTransitionGeneration = 0
 	private val defaultOverscrollMode = overScrollMode
+	private var selectionMode: ActionMode? = null
+	private var bookmarkDecorations = JSONObject()
+	private var spokenDecoration: JSONObject? = null
+	private var paintedDecorations: String? = null
+	var onTextAction: ((Int, PublisherHtmlTextSelection) -> Unit)? = null
+	val hasTextSelection get() = selectionMode != null
 
 	init {
 		setTag(R.id.tag_epub_selectable_text, true)
@@ -159,6 +172,142 @@ internal class PublisherHtmlView(
 				if (positions[key(Uri.parse(url))] != visibleChapter || documentReady) return
 				documentReady = true
 				applyStyle(pending)
+			}
+		}
+	}
+
+	// Preserve Chromium's floating toolbar, native handles, copy and share.
+	override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
+		if (type != ActionMode.TYPE_FLOATING) return super.startActionMode(callback, type)
+		return super.startActionMode(object : ActionMode.Callback2() {
+			override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+				if (!callback.onCreateActionMode(mode, menu)) return false
+				selectionMode = mode
+				parent?.requestDisallowInterceptTouchEvent(true)
+				addTextActions(menu)
+				return true
+			}
+			override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+				callback.onPrepareActionMode(mode, menu)
+				addTextActions(menu)
+				return true
+			}
+			override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+				val action = item.itemId
+				if (action !in TEXT_DICTIONARY..TEXT_REMOVE_HIGHLIGHT) return callback.onActionItemClicked(mode, item)
+				readSelection { selection ->
+					if (selection != null) onTextAction?.invoke(action, selection)
+					if (selectionMode === mode) mode.finish()
+				}
+				return true
+			}
+			override fun onDestroyActionMode(mode: ActionMode) {
+				if (selectionMode === mode) selectionMode = null
+				parent?.requestDisallowInterceptTouchEvent(false)
+				callback.onDestroyActionMode(mode)
+			}
+			override fun onGetContentRect(mode: ActionMode, view: android.view.View, outRect: Rect) {
+				if (callback is ActionMode.Callback2) callback.onGetContentRect(mode, view, outRect)
+				else super.onGetContentRect(mode, view, outRect)
+			}
+		}, type)
+	}
+
+	private fun addTextActions(menu: Menu) {
+		fun add(id: Int, title: Int) {
+			if (menu.findItem(id) == null) menu.add(Menu.NONE, id, Menu.NONE, title)
+				.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+		}
+		add(TEXT_DICTIONARY, R.string.dictionary)
+		add(TEXT_HIGHLIGHT, R.string.highlight)
+		add(TEXT_REMOVE_HIGHLIGHT, R.string.remove_highlight_action)
+	}
+
+	private fun JSONObject.anchorValue(): PublisherTextAnchor =
+		PublisherTextAnchor(optInt("anchor", -1), optString("quote"))
+
+	private fun queryText(script: String, callback: (JSONObject?) -> Unit) {
+		if (!hasStablePosition || scrollSeekPending) { callback(null); return }
+		val ticket = revision
+		val seek = scrollSeekGeneration
+		evaluateJavascript(script) { raw ->
+			if (disposed || ticket != revision || seek != scrollSeekGeneration) callback(null)
+			else callback(runCatching { JSONObject(raw) }.getOrNull())
+		}
+	}
+
+	private fun readSelection(callback: (PublisherHtmlTextSelection?) -> Unit) {
+		val script = if (continuous) "window.dsReader?.selectedRange()" else
+			"(function(){const s=window.__dsTextPosition?.selection(document);return s?Object.assign(s,{chapter:$visibleChapter}):null;})()"
+		queryText(script) { value ->
+			val index = originalIndices.getOrNull(value?.optInt("chapter", -1) ?: -1)
+			val start = value?.optJSONObject("start")?.anchorValue()
+			val end = value?.optJSONObject("end")?.anchorValue()
+			val selected = value?.optString("text").orEmpty()
+			callback(if (index != null && start != null && end != null && selected.isNotBlank())
+				PublisherHtmlTextSelection(index, start, end, selected) else null)
+		}
+	}
+
+	fun pointAt(x: Float, y: Float, callback: (PublisherHtmlTextPoint?) -> Unit) {
+		val w = width.coerceAtLeast(1)
+		val script = if (continuous) "window.dsReader?.pointAt($x*innerWidth/$w,$y*innerWidth/$w)" else
+			"(function(){const a=window.__dsTextPosition?.point(document,$x*innerWidth/$w,$y*innerWidth/$w);return a?Object.assign(a,{chapter:$visibleChapter}):null;})()"
+		queryText(script) { value ->
+			val index = originalIndices.getOrNull(value?.optInt("chapter", -1) ?: -1)
+			val anchor = value?.anchorValue()
+			callback(if (index != null && anchor != null && anchor.index >= 0) PublisherHtmlTextPoint(index, anchor) else null)
+		}
+	}
+
+	fun setTextDecorations(bookmarks: Map<Int, JSONArray>, spoken: Pair<Int, JSONObject>?) {
+		bookmarkDecorations = JSONObject().apply {
+			for ((index, ranges) in bookmarks) {
+				val visible = originalIndices.indexOf(index)
+				if (visible >= 0) put(visible.toString(), ranges)
+			}
+		}
+		spokenDecoration = spoken?.let { (index, range) ->
+			val visible = originalIndices.indexOf(index)
+			if (visible < 0) null else JSONObject().put("chapter", visible).put("range", range)
+		}
+		paintTextDecorations()
+	}
+
+	private fun paintTextDecorations() {
+		if (!hasStablePosition) return
+		val marks = bookmarkDecorations.toString()
+		val spoken = spokenDecoration?.toString() ?: "null"
+		val key = "$revision:$visibleChapter:$marks:$spoken"
+		if (paintedDecorations == key) return
+		paintedDecorations = key
+		val script = if (continuous) "window.dsReader?.setDecorations($marks,$spoken)" else {
+			val current = bookmarkDecorations.optJSONArray(visibleChapter.toString())?.toString() ?: "[]"
+			val utterance = spokenDecoration?.takeIf { it.optInt("chapter") == visibleChapter }
+				?.optJSONObject("range")?.toString() ?: "null"
+			"window.__dsTextPosition?.decorate(document,$current,$utterance)"
+		}
+		evaluateJavascript(script, null)
+	}
+
+	fun followSpoken() {
+		if (!hasStablePosition || hasTextSelection || scrollSeekPending) return
+		val item = spokenDecoration?.takeIf { it.optInt("chapter") == visibleChapter }?.optJSONObject("range") ?: return
+		if (continuous) {
+			evaluateJavascript("window.dsReader?.followSpoken()") { queueSnapshot() }
+			return
+		}
+		queryText("window.__dsTextPosition?.follow(document,$item,0,0,innerWidth,innerHeight,$paged)") { result ->
+			if (result == null || hasTextSelection || !hasStablePosition) return@queryText
+			if (paged) {
+				val page = result.optInt("page", -1)
+				if (page >= 0 && page != pageIndex) settlePage(page, false)
+			} else {
+				val y = result.optDouble("y", Double.NaN)
+				if (y.isFinite()) {
+					val scale = if (singleCssWidth > 0 && width > 0) width / singleCssWidth else resources.displayMetrics.density.toDouble()
+					scrollTo(0, (y * scale).roundToInt().coerceIn(0, maxScroll()))
+				}
 			}
 		}
 	}
@@ -444,6 +593,7 @@ internal class PublisherHtmlView(
 							}
 						}
 						revealInitialPosition()
+						paintTextDecorations()
 						onProgress()
 					}
 				}
@@ -532,6 +682,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun applyStyle(position: Double) {
+		paintedDecorations = null
 		cancelPageAnimation()
 		ready = false
 		scrollRestoreFailed = false
@@ -624,6 +775,7 @@ internal class PublisherHtmlView(
 				restorePosition = null
 				if (page != null) settlePage(page, false) else seek(pending)
 				revealInitialPosition()
+				paintTextDecorations()
 				revealChapterWhenDrawn()
 			}
 			postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
@@ -702,6 +854,7 @@ internal class PublisherHtmlView(
 						breadcrumb("HtmlReader") { "single restore verified target=$target cssY=$anchorY attempts=$attempts ${diagnosticPosition()}" }
 						queueSingleAnchor()
 						revealInitialPosition()
+						paintTextDecorations()
 						onProgress()
 						return@evaluateJavascript
 					}
@@ -877,6 +1030,12 @@ internal class PublisherHtmlView(
 	}
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {
+		if (hasTextSelection) {
+			pageTouchActive = false
+			swipe = false
+			verticalGesture = false
+			return super.onTouchEvent(event)
+		}
 		if (paged && chapterTransition != null) {
 			pageTouchActive = false
 			swipe = false
@@ -965,6 +1124,9 @@ internal class PublisherHtmlView(
 	}
 
 	fun dispose() {
+		selectionMode?.finish()
+		selectionMode = null
+		onTextAction = null
 		disposed = true
 		cancelChapterTransition()
 		cancelPageAnimation()
@@ -975,5 +1137,11 @@ internal class PublisherHtmlView(
 		destroy()
 		pageAnchorCache.evictAll()
 		epubResources.close()
+	}
+
+	companion object {
+		const val TEXT_DICTIONARY = 0x44530001
+		const val TEXT_HIGHLIGHT = 0x44530002
+		const val TEXT_REMOVE_HIGHLIGHT = 0x44530003
 	}
 }

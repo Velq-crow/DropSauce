@@ -27,7 +27,10 @@ internal const val PUBLISHER_PAGE_END_SCRIPT = """
 (function(paged){
  const root=document.documentElement;
  document.getElementById('__dropsauce_page_end')?.remove();
- if(!paged)return 0;
+ if(!paged){root.style.removeProperty('--dropsauce-page-height');return 0;}
+ // Use Chromium's measured layout viewport, not a potentially stale vh value.
+ const height=window.innerHeight||root.clientHeight;
+ if(height>0)root.style.setProperty('--dropsauce-page-height',height+'px','important');
  const width=root.clientWidth;
  if(width<=0)return 0;
  const count=Math.max(1,Math.ceil((root.scrollWidth-1)/width));

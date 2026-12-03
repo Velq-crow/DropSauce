@@ -515,6 +515,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		// A local book opens straight from disk, but a novel chapter is a network fetch — the indicator
 		// covers the gap. `finally` also clears it on the early returns below.
 		setChapterLoading(true)
+		val startup = android.os.SystemClock.elapsedRealtime()
 		try {
 			if (chapters.isEmpty() && !loading) {
 				loading = true
@@ -529,9 +530,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (chapters.isEmpty()) return
 			val chapter = chapters.indexOfFirst { it.id == state.chapterId }
 				.takeIf { it >= 0 } ?: return
+			val html = wantsHtml()
+			if (html) android.util.Log.d("HtmlReaderStartup", "book preparation: ${android.os.SystemClock.elapsedRealtime() - startup} ms")
 			withContext(Dispatchers.IO) {
-				if (wantsHtml()) ensureHtmlTextLength(chapter) else ensureChaptersLoaded(chapter.preloadRange())
+				if (html) ensureHtmlTextLength(chapter) else ensureChaptersLoaded(chapter.preloadRange())
 			}
+			if (html) android.util.Log.d("HtmlReaderStartup", "book and native text map ready: ${android.os.SystemClock.elapsedRealtime() - startup} ms")
 			if (wantsHtml() && navigationVersion != viewModel.epubNavigationVersion) return
 			if (wantsHtml()) {
 				htmlNavigationVersion = navigationVersion
@@ -547,7 +551,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 					state.page.takeIf { isPagedMode && it >= 0 }, ReaderState.decodeEpubOffset(state.scroll) != null) else null,
 			)
 		} finally {
-			setChapterLoading(false)
+			if (publisherHtmlView?.hasStablePosition != false) setChapterLoading(false)
 		}
 	}
 
@@ -1768,6 +1772,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val web = publisherHtmlView ?: return
 		val chapter = chapters.getOrNull(web.chapter) ?: return
 		if (!web.hasStablePosition || htmlNavigationVersion != viewModel.epubNavigationVersion) return
+		setChapterLoading(false)
 		htmlNavigationPending = false
 		if (htmlLoadingChapter != web.chapter) {
 			htmlProgressJob?.cancel()

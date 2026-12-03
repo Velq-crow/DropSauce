@@ -16,6 +16,8 @@ import android.webkit.WebViewClient
 import org.json.JSONObject
 import org.json.JSONArray
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.logs.AppLogger
+import org.koitharu.kotatsu.core.logs.breadcrumb
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -67,6 +69,7 @@ internal class PublisherHtmlView(
 	private var scrollSeekPending = false
 	private var scrollSeekGeneration = 0
 	private var snapshotRetries = 0
+	private var lastDiagnosticSample = 0L
 	private val continuous get() = !paged && singleArchive && scrollUrl != null && !continuousDisabled
 	private var visibleChapter: Int = -1
 	val chapter: Int get() = originalIndices.getOrNull(visibleChapter) ?: -1
@@ -157,6 +160,16 @@ internal class PublisherHtmlView(
 		}
 	}
 
+	private val diagnosticMode get() = if (paged) "paged" else if (continuous) "continuous" else "single-chapter"
+
+	/** Numeric reader state only: never include chapter text, quotes, URLs or headers. */
+	fun diagnosticPosition(): String =
+		"mode=$diagnosticMode chapter=$chapter visible=$visibleChapter stable=$hasStablePosition " +
+			"seekPending=$scrollSeekPending page=$pageIndex fraction=$fraction y=$scrollY max=${maxScroll()} " +
+			"origin=$scrollOrigin chapterHeight=$scrollChapterHeight range=$scrollRange " +
+			"liveCoordinate=${continuousCoordinate()} capturedChapter=$capturedChapter " +
+			"capturedCoordinate=${capturedPosition?.coordinate} anchor=${capturedPosition?.anchor}"
+
 	private fun key(uri: Uri) = uri.host.orEmpty() + uri.path.orEmpty()
 	private fun extent() = if (paged) width else height
 	private fun maxScroll() = if (paged) {
@@ -193,6 +206,12 @@ internal class PublisherHtmlView(
 	private fun openVisible(index: Int, position: Double, animateBoundary: Boolean = false, saved: PublisherReadingPosition? = null) {
 		if (disposed || index !in urls.indices) return
 		val target = position.coerceIn(0.0, 1.0)
+		breadcrumb("HtmlReader") {
+			"open mode=$diagnosticMode chapter=${originalIndices.getOrNull(index)} visible=$index " +
+				"fraction=$target anchor=${saved?.anchor} coordinate=${saved?.coordinate} " +
+				"singleArchive=$singleArchive scrollHostAvailable=${scrollUrl != null} " +
+				"continuousDisabled=$continuousDisabled remoteChapters=${remote?.hasChapters == true}"
+		}
 		restorePosition = saved
 		if (continuous) {
 			openContinuous(index, target, saved)
@@ -299,7 +318,7 @@ internal class PublisherHtmlView(
 			loadUrl(scrollUrl.toString())
 			val ticket = revision
 			postDelayed({
-				if (!disposed && continuous && revision == ticket && !scrollHostLoaded) fallbackToSingleChapter()
+				if (!disposed && continuous && revision == ticket && !scrollHostLoaded) fallbackToSingleChapter("host load timeout")
 			}, 3000L)
 		}
 	}
@@ -317,9 +336,10 @@ internal class PublisherHtmlView(
 		evaluateJavascript(script) { result ->
 			if (disposed || ticket != revision || !continuous) return@evaluateJavascript
 			scrollHostInitializing = false
-			if (result != "true") { fallbackToSingleChapter(); return@evaluateJavascript }
+			if (result != "true") { fallbackToSingleChapter("host script initialization failed"); return@evaluateJavascript }
 			scrollHostLoaded = true
 			scrollHostOpening = false
+			breadcrumb("HtmlReader") { "continuous host initialized chapter=$chapter" }
 			if (initialSeek == scrollSeekGeneration && initialStyle == css && initialBackground == scrollBackground && initialBionic == bionic) {
 				queueSnapshot()
 				return@evaluateJavascript
@@ -347,12 +367,19 @@ internal class PublisherHtmlView(
 			val seekTicket = scrollSeekGeneration
 			val withAnchor = android.os.SystemClock.uptimeMillis() - lastAnchorCapture >= 350L || scrollSeekPending
 			if (withAnchor) lastAnchorCapture = android.os.SystemClock.uptimeMillis()
-			evaluateJavascript("window.dsReader?.snapshot($withAnchor)") { json ->
+			evaluateJavascript("window.dsReader?.snapshot($withAnchor,${AppLogger.isRecording && withAnchor})") { json ->
 				snapshotInFlight = false
 				if (disposed || !continuous || ticket != revision) return@evaluateJavascript
 				if (seekTicket != scrollSeekGeneration) { queueSnapshot(); return@evaluateJavascript }
 				val result = runCatching { JSONObject(json) }.getOrNull()
 				val index = result?.optInt("chapter", -1) ?: -1
+				if (scrollSeekPending && (snapshotRetries == 0 || snapshotRetries % 20 == 0) && result?.optBoolean("ready") != true) {
+					breadcrumb("HtmlReader") {
+						"restore pending retries=$snapshotRetries chapter=$chapter targetFraction=$pending " +
+							"wanted=${result?.optDouble("wanted")} coordinate=${result?.optDouble("coordinate")} " +
+							"height=${result?.optDouble("chapterHeight")} nativeY=$scrollY nativeMax=${maxScroll()}"
+					}
+				}
 				if (scrollSeekPending && index == visibleChapter && result != null && !result.optBoolean("ready")) {
 					// Some WebViews apply script scrolling on a later compositor frame.
 					// Once the native range exists, help the same request reach its target.
@@ -365,6 +392,9 @@ internal class PublisherHtmlView(
 				}
 				if (index in urls.indices && result != null && result.optBoolean("ready")) {
 					if (!scrollSeekPending || index == visibleChapter) {
+						val chapterChanged = visibleChapter != index
+						val wasSeeking = scrollSeekPending
+						val previousHeight = scrollChapterHeight
 						visibleChapter = index
 						scrollFraction = result.optDouble("fraction", 0.0).coerceIn(0.0, 1.0)
 						scrollOrigin = result.optDouble("origin", 0.0)
@@ -396,6 +426,17 @@ internal class PublisherHtmlView(
 						scrollSeekPending = false
 						snapshotRetries = 0
 						ready = true
+						if (AppLogger.isRecording) {
+							val now = android.os.SystemClock.uptimeMillis()
+							if (wasSeeking || chapterChanged || abs(previousHeight - scrollChapterHeight) > 2 ||
+								(withAnchor && now - lastDiagnosticSample >= 1000L)) {
+								lastDiagnosticSample = now
+								breadcrumb("HtmlReader") {
+									"snapshot restored=$wasSeeking chapterChanged=$chapterChanged previousHeight=$previousHeight " +
+										"coordinate=$coordinate ${diagnosticPosition()} debug=${result.optJSONObject("debug")}"
+								}
+							}
+						}
 						revealInitialPosition()
 						onProgress()
 					}
@@ -404,7 +445,7 @@ internal class PublisherHtmlView(
 				snapshotAgain = false
 				if (repeat) {
 					if (snapshotRetries++ < (if (remote?.hasChapters == true) 460 else if (initialRestore) 45 else 120)) queueSnapshot()
-					else if (scrollSeekPending && !ready) fallbackToSingleChapter()
+					else if (scrollSeekPending && !ready) fallbackToSingleChapter("restore snapshot timeout")
 				}
 			}
 		}, 65L)
@@ -412,10 +453,11 @@ internal class PublisherHtmlView(
 
 	// A failed sandbox/renderer initialization must not leave a book blank. Older WebViews
 	// retain the previous single-visibleChapter renderer for this reader session.
-	private fun fallbackToSingleChapter() {
+	private fun fallbackToSingleChapter(reason: String) {
 		if (!continuous || disposed || visibleChapter !in urls.indices) return
 		val index = visibleChapter
 		val position = scrollFraction
+		breadcrumb("HtmlReader") { "fallback reason=$reason retries=$snapshotRetries ${diagnosticPosition()}" }
 		continuousDisabled = true
 		scrollHostLoaded = false
 		scrollHostOpening = false
@@ -561,6 +603,7 @@ internal class PublisherHtmlView(
 						val y = if (savedPosition?.paged == false && savedPosition.layout == layoutKey()) savedPosition.coordinate else anchorTarget?.optDouble("y", Double.NaN)
 						restorePosition = null
 						if (y != null && y.isFinite()) scrollTo(0, (y * resources.displayMetrics.density).roundToInt().coerceIn(0, maxScroll())) else seek(pending)
+						breadcrumb("HtmlReader") { "single-chapter restore targetY=$y ${diagnosticPosition()}" }
 						queueSingleAnchor()
 						revealInitialPosition()
 						onProgress()
@@ -814,6 +857,11 @@ internal class PublisherHtmlView(
 				val result = super.onTouchEvent(event)
 				if (paged && ready && !multiTouch) reconcilePage()
 				val dy = event.y - downY
+				if (ready && !paged && !multiTouch && abs(dy) > 64 * resources.displayMetrics.density &&
+					abs(dy) > abs(event.x - downX) * 1.5f &&
+					(startFraction >= 0.95 || fraction >= 0.95 || !canScrollVertically(if (dy < 0) 1 else -1))) {
+					breadcrumb("HtmlReader") { "boundary gesture dy=$dy startFraction=$startFraction ${diagnosticPosition()}" }
+				}
 				if (ready && !continuous && !paged && !multiTouch && abs(dy) > 64 * resources.displayMetrics.density &&
 					abs(dy) > abs(event.x - downX) * 1.5f) {
 					if (dy < 0 && startFraction >= 0.99) openVisible(visibleChapter + 1, 0.0)

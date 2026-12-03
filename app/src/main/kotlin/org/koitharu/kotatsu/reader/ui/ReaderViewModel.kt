@@ -709,18 +709,21 @@ class ReaderViewModel @Inject constructor(
         page: Int = 0,
         pageCount: Int = 0,
         exactOffset: Boolean = true,
+        navigationVersion: Long? = null,
     ) {
+        if (navigationVersion != null && navigationVersion != epubNavigationVersion) return
         // Chapter buttons update readingState before the EPUB surface reports its position. The
         // toolbar is UI state, so compare against that instead of the already-updated reader state.
         val chapterChanged = uiState.value?.chapter?.id != chapterId
         val prevState = readingState.value
         readingState.update {
-            it?.copy(
+            if (navigationVersion != null && navigationVersion != epubNavigationVersion) it else it?.copy(
                 chapterId = chapterId,
                 page = if (pageCount > 0) page.coerceIn(0, pageCount - 1) else 0,
                 scroll = if (exactOffset) ReaderState.encodeEpubOffset(charOffset) else chapterPm.coerceIn(0, EPUB_SLIDER_MAX),
             )
         }
+        if (navigationVersion != null && navigationVersion != epubNavigationVersion) return
         if (readingState.value != prevState) {
             scheduleAutoSave()
         }

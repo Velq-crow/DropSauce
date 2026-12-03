@@ -73,6 +73,7 @@ internal class PublisherHtmlView(
 	private var pageTouchActive = false
 	private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 	private var pageResizeGeneration = 0
+	private var pageReconcileQueued = false
 
 	init {
 		setTag(R.id.tag_epub_selectable_text, true)
@@ -99,6 +100,7 @@ internal class PublisherHtmlView(
 				if (!request.isForMainFrame) return true
 				val target = positions[key(request.url)] ?: return true
 				if (target != visibleChapter) {
+					cancelPageAnimation()
 					visibleChapter = target
 					pending = 0.0
 					ready = false
@@ -360,7 +362,7 @@ internal class PublisherHtmlView(
 				ready = true
 				seek(pending)
 			}
-			postVisualStateCallback(ticket.toLong(), object : VisualStateCallback() {
+			postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
 				override fun onComplete(requestId: Long) = finish()
 			})
 			// Some WebViews defer visual callbacks until another invalidation.
@@ -463,6 +465,23 @@ internal class PublisherHtmlView(
 		super.onScrollChanged(l, t, oldl, oldt)
 		if (continuous) { snapshotRetries = 0; queueSnapshot() }
 		else if (ready && !disposed && !paged) onProgress()
+		else if (paged && ready && !disposed && !pageTouchActive && pageAnimation == null) reconcilePage()
+	}
+
+	// Links within a chapter can scroll Chromium directly to an anchor. Snap that
+	// movement back to a complete page too, without treating animation frames as progress.
+	private fun reconcilePage() {
+		if (pageReconcileQueued || scrollX == pageOffset(settledPage)) return
+		pageReconcileQueued = true
+		val ticket = revision
+		postDelayed({
+			pageReconcileQueued = false
+			if (!disposed && paged && ready && !pageTouchActive && pageAnimation == null && ticket == revision) {
+				val count = pageCount
+				val target = PublisherPageGeometry.index(scrollX.toDouble() / maxScroll().coerceAtLeast(1), count)
+				if (target != pageIndex || abs(scrollX - pageOffset(target)) > 2) settlePage(target, false)
+			}
+		}, 48L)
 	}
 
 	override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -470,8 +489,9 @@ internal class PublisherHtmlView(
 		super.onSizeChanged(w, h, oldw, oldh)
 		if (!paged || !documentReady || disposed || w <= 0 || h <= 0 || (w == oldw && h == oldh)) return
 		val generation = ++pageResizeGeneration
+		val ticket = revision
 		postDelayed({
-			if (!disposed && paged && documentReady && pageResizeGeneration == generation) applyStyle(position)
+			if (!disposed && paged && documentReady && ticket == revision && pageResizeGeneration == generation) applyStyle(position)
 		}, 80L)
 	}
 
@@ -522,6 +542,7 @@ internal class PublisherHtmlView(
 					return true
 				}
 				val result = super.onTouchEvent(event)
+				if (paged && ready && !multiTouch) reconcilePage()
 				val dy = event.y - downY
 				if (ready && !continuous && !paged && !multiTouch && abs(dy) > 64 * resources.displayMetrics.density &&
 					abs(dy) > abs(event.x - downX) * 1.5f) {

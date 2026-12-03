@@ -211,6 +211,16 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		binding.root.post(::updateTopClearances)
 		settings.observeAsFlow(AppSettings.KEY_EPUB_HTML_RENDERER) { isEpubHtmlRendererEnabled }
 			.observe(viewLifecycleOwner) { if (chapters.isNotEmpty()) renderMode(currentLocator()) }
+		settings.observeAsFlow(AppSettings.KEY_EPUB_HIDE_TABLE_OF_CONTENTS) { isEpubHideTableOfContentsEnabled }
+			.observe(viewLifecycleOwner) {
+				val web = publisherHtmlView ?: return@observe
+				if (chapters.none { it.isTableOfContents }) return@observe
+				val locator = currentLocator()
+				val fraction = web.fraction
+				destroyHtmlView()
+				renderMode(locator)
+				publisherHtmlView?.takeIf { it.chapter == locator.chapter }?.open(locator.chapter, fraction)
+			}
 		settings.observeAsFlow(AppSettings.KEY_EPUB_HIDE_CHAPTER_COMMENTS) { isEpubHideChapterCommentsEnabled }
 			.observe(viewLifecycleOwner) { updateHtmlStyle() }
 		viewModel.isHighlightPicking.observe(viewLifecycleOwner) { if (it) useNativeForTextTools() }
@@ -548,6 +558,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		} catch (error: Throwable) {
 			archives.values.forEach(ZipFile::close)
 			throw error
+		}
+		val tocEntries = archives.mapValues { (_, zip) -> PublisherTocPages.entries(zip) }
+		items.forEach { chapter ->
+			val uri = chapter.url.toUri()
+			if (uri.isZipUri()) {
+				chapter.isTableOfContents = uri.fragment.orEmpty().trimStart('/') in
+					(tocEntries[File(uri.schemeSpecificPart)] ?: emptySet())
+			}
 		}
 		val repository = if (manga.source.isNovelSource) {
 			mangaRepositoryFactory.create(manga.source)
@@ -1593,7 +1611,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			container.removeAllViews()
 			viewBinding?.readerContainer?.isVerticalReadingMode = true
 			val web = PublisherHtmlView(requireContext(), local,
-				File(requireContext().filesDir, AppSettings.EPUB_CUSTOM_FONT_FILE), ::onHtmlProgress)
+				File(requireContext().filesDir, AppSettings.EPUB_CUSTOM_FONT_FILE), ::onHtmlProgress,
+				if (settings.isEpubHideTableOfContentsEnabled) chapters.indices.filter { chapters[it].isTableOfContents }.toSet() else emptySet())
 			publisherHtmlView = web
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
 			updateHtmlStyle()
@@ -2129,6 +2148,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		var content: Spanned? = null
 		@Volatile
 		var htmlTextLength: Int? = null
+		var isTableOfContents: Boolean = false
 		val text: Spanned get() = content ?: EMPTY_CHAPTER_TEXT
 
 		/** Why the last load failed; null with [failedAttempts] > 0 means the source sent no text. */

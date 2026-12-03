@@ -221,6 +221,13 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				renderMode(locator)
 				publisherHtmlView?.takeIf { it.chapter == locator.chapter }?.open(locator.chapter, fraction)
 			}
+		viewLifecycleOwner.lifecycleScope.launch {
+			settings.observeChanges().collect { key ->
+				val bookId = viewModel.getMangaOrNull()?.id ?: return@collect
+				if (key == null || key == AppSettings.KEY_EPUB_BOOK_CHAPTER_TITLE + bookId ||
+					key == AppSettings.KEY_EPUB_BOOK_SCENE_BREAK + bookId) updateHtmlStyle()
+			}
+		}
 		settings.observeAsFlow(AppSettings.KEY_EPUB_HIDE_CHAPTER_COMMENTS) { isEpubHideChapterCommentsEnabled }
 			.observe(viewLifecycleOwner) { updateHtmlStyle() }
 		viewModel.isHighlightPicking.observe(viewLifecycleOwner) { if (it) useNativeForTextTools() }
@@ -1596,7 +1603,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (publisherHtmlView == null) {
 			val local = chapters.map { chapter ->
 				val uri = chapter.url.toUri()
-				PublisherHtmlChapter(File(uri.schemeSpecificPart), uri.fragment.orEmpty(), chapter.title)
+				PublisherHtmlChapter(File(uri.schemeSpecificPart), uri.fragment.orEmpty(),
+					if (chapter.isTableOfContents) "" else chapter.title)
 			}
 			renderGeneration++
 			restoring = false
@@ -1671,6 +1679,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val margin = settings.epubHorizontalPadding.coerceIn(0, 64)
 		val vertical = (settings.epubVerticalPadding.coerceIn(0, 112) / 2)
 		val publisher = settings.isEpubPublisherStyleEnabled
+		val bookId = viewModel.getMangaOrNull()?.id
+		val showChapterTitles = bookId?.let(settings::isEpubChapterTitleEnabled) == true
+		val formatSceneBreaks = bookId?.let(settings::isEpubSceneBreakEnabled) == true
 		val font = when (settings.epubFontFamily) {
 			EPUB_FONT_CUSTOM -> "DropSauceCustom, serif"
 			"sans-serif" -> "sans-serif"
@@ -1709,6 +1720,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}
 			if (isRtlPagedMode) append("body :is(p,li,blockquote,h1,h2,h3,h4,h5,h6){direction:rtl;}")
 			if (!isPagedMode && settings.isEpubChapterDividerEnabled) append("body{border-bottom:1px solid $fg;}")
+			append(if (showChapterTitles) PUBLISHER_CHAPTER_HEADING_SHOWN_CSS else PUBLISHER_CHAPTER_HEADING_HIDDEN_CSS)
+			if (formatSceneBreaks) append(PUBLISHER_SCENE_BREAK_CSS)
 		}
 		viewBinding?.root?.setBackgroundColor(backgroundColor)
 		viewBinding?.readerContainer?.setBackgroundColor(backgroundColor)

@@ -15,7 +15,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  let urls=[], titles=[], css='', bionic=false, bg='#fff', active=-1, target=null, lastHeight=0;
  let updating=false;
  const textPosition=${PUBLISHER_TEXT_POSITION_SCRIPT};
- let starting=true, initialBufferPending=false;
+ let starting=true, initialBufferPending=false, bufferScheduled=false;
  body.style.visibility='hidden';
  function updateTail(){
    const last=body.lastElementChild;
@@ -212,15 +212,17 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    if(target||starting)return {chapter:target?target.index:active,fraction:target?target.fraction:0,ready:false};
    const p=position();
    if(initialBufferPending&&p.ready&&p.chapter===active){
-     const initial=active;
-     // Return the resolved position first; only then start loading neighbours.
-     setTimeout(()=>{
-       if(!initialBufferPending)return;
-       initialBufferPending=false;
-       if(!target&&active===initial)windowFor(initial);
-       else if(active>=0)windowFor(active);
-       updateTail();
-     },120);
+     if(!bufferScheduled){
+       bufferScheduled=true;
+       // Keep the temporary scroll tail until the next frame has been inserted.
+       // Removing it sooner clamps the saved position near the end of a chapter.
+       setTimeout(()=>{
+         if(!initialBufferPending)return;
+         if(active>=0)windowFor(active);
+         initialBufferPending=false;
+         updateTail();
+       },120);
+     }
      return position(withAnchor);
    }
    if(p.chapter>=0&&p.chapter!==active){active=p.chapter;windowFor(active);}

@@ -22,15 +22,21 @@ class HistoryUpdateUseCase @Inject constructor(
 ) {
 
 	private val pendingLock = Any()
-	private val pending = HashMap<Long, CompletableDeferred<Unit>>()
+	private data class PendingSave(val state: ReaderState, val percent: Float, val committed: CompletableDeferred<Unit>, val job: Job)
+	private val pending = HashMap<Long, PendingSave>()
+
+	/** Latest already-queued native history state, before its database transaction completes. */
+	fun pendingState(mangaId: Long): ReaderState? = synchronized(pendingLock) {
+		pending[mangaId]?.takeUnless { it.committed.isCompleted }?.state
+	}
 
 	/** Read history only after the previous reader's database commit. */
 	suspend fun awaitPendingSave(mangaId: Long) {
 		while (true) {
-			val committed = synchronized(pendingLock) { pending[mangaId] } ?: return
-			committed.await()
+			val save = synchronized(pendingLock) { pending[mangaId] } ?: return
+			save.committed.await()
 			synchronized(pendingLock) {
-				if (pending[mangaId] === committed) pending.remove(mangaId)
+				if (pending[mangaId] === save) pending.remove(mangaId)
 			}
 		}
 	}
@@ -53,9 +59,12 @@ class HistoryUpdateUseCase @Inject constructor(
 	): Job {
 		val job = synchronized(pendingLock) {
 			val previous = pending[manga.id]
+			if (previous != null && !previous.committed.isCompleted && previous.state == readerState && previous.percent == percent) {
+				return previous.job
+			}
 			val committed = CompletableDeferred<Unit>()
 			val next = processLifecycleScope.launch(Dispatchers.Default, CoroutineStart.LAZY) {
-				previous?.await()
+				previous?.committed?.await()
 				runCatchingCancellable {
 					withContext(NonCancellable) {
 						historyRepository.addOrUpdate(
@@ -70,11 +79,12 @@ class HistoryUpdateUseCase @Inject constructor(
 					}
 				}.onFailure { it.printStackTraceDebug() }
 			}
-			pending[manga.id] = committed
+			val save = PendingSave(readerState, percent, committed, next)
+			pending[manga.id] = save
 			next.invokeOnCompletion {
 				committed.complete(Unit)
 				synchronized(pendingLock) {
-					if (pending[manga.id] === committed) pending.remove(manga.id)
+					if (pending[manga.id] === save) pending.remove(manga.id)
 				}
 			}
 			next

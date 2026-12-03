@@ -289,10 +289,6 @@ class ReaderActivity :
             ReaderMenuProvider(
                 onOpenMenu = ::openMenu,
                 onSearchBook = ::openBookSearch,
-                onOpenPublisherHtml = {
-                    (readerManager.currentReader as? EpubReaderFragment)?.showPublisherHtml()
-                },
-                isEpub = { readerManager.isEpub },
                 onShowUpscalePreview = ::showUpscalePreview,
                 isSearchable = { readerManager.isEpub || PdfPages.isTextSupported && currentPdfFile() != null },
                 isUpscaleActive = { UpscaleEffect.activePages.value.isNotEmpty() },

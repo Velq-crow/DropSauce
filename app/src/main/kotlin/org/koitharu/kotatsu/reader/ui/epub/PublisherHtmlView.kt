@@ -6,6 +6,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.net.Uri
 import android.view.ActionMode
+import android.view.ContextThemeWrapper
 import android.view.Menu
 import android.view.MenuItem
 import android.graphics.Rect
@@ -39,7 +40,7 @@ internal class PublisherHtmlView(
 	private val animatePages: () -> Boolean = { true },
 	private val remote: PublisherRemoteContent? = null,
 	downloaded: Set<Pair<File, String>> = emptySet(),
-) : WebView(context) {
+) : WebView(ContextThemeWrapper(context, R.style.ThemeOverlay_Kotatsu_EpubHtmlSelectableText)) {
 	private val epubResources = PublisherHtmlResources(chapters.mapNotNull { it.archive }.distinct(), customFont, remote, downloaded)
 	private val originalChapterCount = chapters.size
 	private val originalIndices = PublisherTocPages.visibleIndices(chapters.size, hiddenChapterIndices)
@@ -113,6 +114,8 @@ internal class PublisherHtmlView(
 	private var chapterTransitionGeneration = 0
 	private val defaultOverscrollMode = overScrollMode
 	private var selectionMode: ActionMode? = null
+	private var selectionPage: Int? = null
+	private var sliderJumpPending = false
 	private var bookmarkDecorations = JSONObject()
 	private var spokenDecoration: JSONObject? = null
 	private var paintedDecorations: String? = null
@@ -194,6 +197,12 @@ internal class PublisherHtmlView(
 				if (!callback.onCreateActionMode(mode, menu)) return false
 				selectionMode = mode
 				selectionActions = null
+				if (paged && ready) {
+					cancelPageAnimation()
+					selectionPage = pageIndex
+					pinSelectionPage()
+					evaluateJavascript("window.__dsTextPosition?.lockPage(document,$pageIndex)", null)
+				}
 				parent?.requestDisallowInterceptTouchEvent(true)
 				addTextActions(menu)
 				refreshTextActions(mode)
@@ -216,6 +225,9 @@ internal class PublisherHtmlView(
 			}
 			override fun onDestroyActionMode(mode: ActionMode) {
 				if (selectionMode === mode) {
+					pinSelectionPage()
+					selectionPage = null
+					if (paged && !disposed) evaluateJavascript("window.__dsTextPosition?.unlockPage(document)", null)
 					selectionMode = null
 					selectionActions = null
 					selectionQuery++
@@ -229,6 +241,15 @@ internal class PublisherHtmlView(
 				else super.onGetContentRect(mode, view, outRect)
 			}
 		}, type)
+	}
+
+	private fun pinSelectionPage() {
+		val page = selectionPage ?: return
+		if (disposed || !paged || !ready || correctingVerticalScroll) return
+		val x = pageOffset(page)
+		if (scrollX == x && scrollY == 0) return
+		correctingVerticalScroll = true
+		try { scrollTo(x, 0) } finally { correctingVerticalScroll = false }
 	}
 
 	private fun addTextActions(menu: Menu) {
@@ -332,7 +353,7 @@ internal class PublisherHtmlView(
 			if (result == null || hasTextSelection || !hasStablePosition) return@queryText
 			if (paged) {
 				val page = result.optInt("page", -1)
-				if (page >= 0 && page != pageIndex) settlePage(page, false)
+				if (page >= 0 && page != pageIndex) settlePage(page, true)
 			} else {
 				val y = result.optDouble("y", Double.NaN)
 				if (y.isFinite()) {
@@ -381,15 +402,17 @@ internal class PublisherHtmlView(
 	} else 0
 	val pageIndex: Int get() = if (pageCount > 0) settledPage.coerceIn(0, pageCount - 1) else 0
 
-	fun open(index: Int, position: Double, saved: PublisherReadingPosition? = null) {
+	fun open(index: Int, position: Double, saved: PublisherReadingPosition? = null, animateBoundary: Boolean = false) {
 		if (index < 0 || index > (originalChapterCount - 1)) return
 		val target = PublisherTocPages.targetIndex(originalIndices, index, chapter)
 		openVisible(target, if (originalIndices.getOrNull(target) == index) position else 0.0,
-			saved = saved.takeIf { originalIndices.getOrNull(target) == index })
+			animateBoundary = animateBoundary, saved = saved.takeIf { originalIndices.getOrNull(target) == index })
 	}
 
 	private fun openVisible(index: Int, position: Double, animateBoundary: Boolean = false, saved: PublisherReadingPosition? = null) {
 		if (disposed || index !in urls.indices) return
+		selectionMode?.finish()
+		sliderJumpPending = false
 		val target = position.coerceIn(0.0, 1.0)
 		breadcrumb("HtmlReader") {
 			"open mode=$diagnosticMode chapter=${originalIndices.getOrNull(index)} visible=$index " +
@@ -445,6 +468,8 @@ internal class PublisherHtmlView(
 		scrollBackground = background
 		val changed = css != style || paged != paginated || rtl != rightToLeft || bionic != boldPrefixes
 		if (changed) {
+			selectionMode?.finish()
+			sliderJumpPending = false
 			cancelChapterTransition()
 			cancelPageAnimation()
 		}
@@ -538,7 +563,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun queueSnapshot() {
-		if (disposed || !continuous || !scrollHostLoaded) return
+		if (disposed || !continuous || !scrollHostLoaded || sliderJumpPending) return
 		if (snapshotInFlight) {
 			snapshotAgain = true
 			return
@@ -547,7 +572,7 @@ internal class PublisherHtmlView(
 		snapshotQueued = true
 		postDelayed({
 			snapshotQueued = false
-			if (disposed || !continuous || !scrollHostLoaded) return@postDelayed
+			if (disposed || !continuous || !scrollHostLoaded || sliderJumpPending) return@postDelayed
 			snapshotInFlight = true
 			val ticket = revision
 			val seekTicket = scrollSeekGeneration
@@ -556,7 +581,7 @@ internal class PublisherHtmlView(
 			evaluateJavascript("window.dsReader?.snapshot($withAnchor,${AppLogger.isRecording && withAnchor})") { json ->
 				snapshotInFlight = false
 				if (disposed || !continuous || ticket != revision) return@evaluateJavascript
-				if (seekTicket != scrollSeekGeneration) { queueSnapshot(); return@evaluateJavascript }
+				if (seekTicket != scrollSeekGeneration || sliderJumpPending) { queueSnapshot(); return@evaluateJavascript }
 				val result = runCatching { JSONObject(json) }.getOrNull()
 				val index = result?.optInt("chapter", -1) ?: -1
 				if (scrollSeekPending && (snapshotRetries == 0 || snapshotRetries % 20 == 0) && result?.optBoolean("ready") != true) {
@@ -963,9 +988,10 @@ internal class PublisherHtmlView(
 	}
 
 	fun seek(position: Double, animate: Boolean = false) {
+		selectionMode?.finish()
 		restorePosition = null
 		pending = position.coerceIn(0.0, 1.0)
-		if (continuous) { if (visibleChapter >= 0) openContinuous(visibleChapter, pending); return }
+		if (continuous) { jumpContinuousSlider(pending); return }
 		if (!ready || disposed) return
 		if (paged) {
 			settlePage(PublisherPageGeometry.index(pending, pageCount), animate)
@@ -974,6 +1000,34 @@ internal class PublisherHtmlView(
 		scrollTo(0, (maxScroll() * pending).roundToInt())
 		queueSingleAnchor()
 		onProgress()
+	}
+
+	/** A slider jump is not a restore. Do not restart or repeatedly pin a fling. */
+	private fun jumpContinuousSlider(position: Double) {
+		if (!ready || disposed || scrollSeekPending || visibleChapter !in urls.indices) return
+		val ticket = ++scrollSeekGeneration
+		val layout = revision
+		val index = visibleChapter
+		sliderJumpPending = true
+		evaluateJavascript("window.dsReader?.sliderTarget($index,$position)") { raw ->
+			if (disposed || layout != revision || ticket != scrollSeekGeneration || !continuous) return@evaluateJavascript
+			sliderJumpPending = false
+			val result = runCatching { JSONObject(raw) }.getOrNull()
+			val y = result?.optDouble("y", Double.NaN) ?: Double.NaN
+			val viewport = result?.optDouble("viewportWidth", 0.0) ?: 0.0
+			if (y.isFinite() && viewport > 0 && width > 0) {
+				val target = (y * width / viewport).roundToInt().coerceIn(0, maxScroll())
+				val before = scrollY
+				capturedPosition = null
+				capturedChapter = -1
+				lastAnchorCapture = 0L
+				// One native position update only. Leave Chromium's existing
+				// fling untouched; no replacement fling or restoration retries.
+				scrollTo(0, target)
+				breadcrumb("HtmlReader") { "slider jump chapter=$chapter fraction=$position before=$before target=$target actual=$scrollY" }
+			}
+			queueSnapshot()
+		}
 	}
 
 	fun step(delta: Int) {
@@ -1017,13 +1071,20 @@ internal class PublisherHtmlView(
 
 	override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
 		super.onScrollChanged(l, t, oldl, oldt)
+		if (paged && selectionPage != null) {
+			pinSelectionPage()
+			return
+		}
 		// CSS overflow:hidden still permits programmatic scrolling (e.g. anchor
 		// navigation or selection). Never let that expose space below a page.
 		if (paged && t != 0 && !correctingVerticalScroll && !disposed) {
 			correctingVerticalScroll = true
 			try { scrollTo(l, 0) } finally { correctingVerticalScroll = false }
 		}
-		if (continuous) { snapshotRetries = 0; queueSnapshot() }
+		if (continuous) {
+			if (!scrollSeekPending) snapshotRetries = 0
+			queueSnapshot()
+		}
 		else if (ready && !disposed && !paged) queueSingleAnchor()
 		else if (paged && ready && !disposed && !pageTouchActive && pageAnimation == null) reconcilePage()
 	}
@@ -1062,6 +1123,7 @@ internal class PublisherHtmlView(
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {
 		if (hasTextSelection) {
+			pinSelectionPage()
 			pageTouchActive = false
 			swipe = false
 			verticalGesture = false
@@ -1157,6 +1219,8 @@ internal class PublisherHtmlView(
 	fun dispose() {
 		selectionMode?.finish()
 		selectionMode = null
+		selectionPage = null
+		sliderJumpPending = false
 		onTextAction = null
 		availableTextActions = null
 		disposed = true

@@ -52,9 +52,9 @@ internal class PublisherHtmlView(
 	private var scrollChapterHeight = 0.0
 	private var lastAnchorCapture = 0L
 	private var trailingAnchorQueued = false
-	private var anchorGeneration = 0
-	private var pageAnchors: List<PublisherTextAnchor?> = emptyList()
+		private var pageAnchors: List<PublisherTextAnchor?> = emptyList()
 	private var singleAnchorQueued = false
+	private var initialRestore = true
 	private fun layoutKey() = "${width}x${height}:${resources.displayMetrics.density}:${css.hashCode()}:$bionic:$rtl"
 	private var snapshotQueued = false
 	private var snapshotInFlight = false
@@ -95,6 +95,8 @@ internal class PublisherHtmlView(
 
 	init {
 		setTag(R.id.tag_epub_selectable_text, true)
+		// Do not display the initial unpositioned document (or a neighbour iframe).
+		alpha = 0f
 		isHorizontalScrollBarEnabled = false
 		isVerticalScrollBarEnabled = false
 		settings.apply {
@@ -248,6 +250,13 @@ internal class PublisherHtmlView(
 		}
 	}
 
+	private fun revealInitialPosition() {
+		if (initialRestore && ready && !disposed) {
+			initialRestore = false
+			alpha = 1f
+		}
+	}
+
 	private fun colorCss(color: Int) = "#%06X".format(color and 0xFFFFFF)
 	private var scrollBackground = android.graphics.Color.WHITE
 
@@ -346,6 +355,7 @@ internal class PublisherHtmlView(
 						scrollSeekPending = false
 						snapshotRetries = 0
 						ready = true
+						revealInitialPosition()
 						onProgress()
 					}
 				}
@@ -502,6 +512,7 @@ internal class PublisherHtmlView(
 						restorePosition = null
 						if (y != null && y.isFinite()) scrollTo(0, (y * resources.displayMetrics.density).roundToInt().coerceIn(0, maxScroll())) else seek(pending)
 						queueSingleAnchor()
+						revealInitialPosition()
 						onProgress()
 					}
 				}, 100L)
@@ -519,6 +530,7 @@ internal class PublisherHtmlView(
 					?: savedPosition?.takeIf { it.paged && it.coordinate >= 0 }?.coordinate?.roundToInt()
 				restorePosition = null
 				if (page != null) settlePage(page, false) else seek(pending)
+				revealInitialPosition()
 				revealChapterWhenDrawn()
 			}
 			postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {

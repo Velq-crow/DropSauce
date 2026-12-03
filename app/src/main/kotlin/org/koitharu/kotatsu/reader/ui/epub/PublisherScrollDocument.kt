@@ -14,6 +14,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  doc.head.appendChild(hostStyle);
  let urls=[], titles=[], css='', bionic=false, bg='#fff', active=-1, target=null, lastHeight=0;
  let updating=false;
+ const textPosition=${PUBLISHER_TEXT_POSITION_SCRIPT};
  function updateTail(){
    const last=body.lastElementChild;
    body.style.paddingBottom=last?Math.max(0,window.innerHeight-last.offsetHeight)+'px':'0px';
@@ -35,12 +36,15 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    }
    return found;
  }
- function position(){
+ function position(withAnchor=false){
    const f=visible();
    if(!f)return {chapter:active,fraction:0,ready:false};
    const i=Number(f.dataset.chapter);
    const h=Math.max(1,f.offsetHeight-(i===urls.length-1?window.innerHeight:0));
-   return {chapter:i,fraction:Math.max(0,Math.min(1,(window.scrollY-top(f))/h)),ready:!!f._ready};
+   const coordinate=Math.max(0,window.scrollY-top(f));
+   const p={chapter:i,fraction:Math.max(0,Math.min(1,coordinate/h)),ready:!!f._ready,coordinate,origin:top(f),viewportWidth:window.innerWidth,chapterHeight:f.offsetHeight};
+   if(withAnchor&&p.ready){try{Object.assign(p,textPosition.capture(f.contentDocument,0,coordinate,window.innerWidth,window.innerHeight,false));}catch(e){}}
+   return p;
  }
  function apply(f){
    if(!f._ready)return;
@@ -90,7 +94,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
      }
      if(target&&target.index===Number(f.dataset.chapter)){
        const t=target;target=null;
-       seek(t.index,t.fraction);
+       seek(t.index,t.fraction,t.position);
      }
      extendAhead();
    }catch(e){}
@@ -167,7 +171,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    }
    updating=false;
  }
- function seek(i,fraction){
+ function seek(i,fraction,saved=null){
    if(i<0||i>=urls.length)return;
    // For a distant jump discard the old window instead of scrolling through a book-sized DOM.
    if(!frames.has(i)){
@@ -177,22 +181,29 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    const f=frames.get(i);
    active=i;
    if(!f)return;
-   if(!f._ready){target={index:i,fraction:fraction};return;}
+   if(!f._ready){target={index:i,fraction:fraction,position:saved};return;}
    target=null;
    const h=Math.max(1,f.offsetHeight-(i===urls.length-1?window.innerHeight:0));
-   scrollY(top(f)+Math.min(h-1,Math.max(0,h*fraction)));
+   let coordinate=Math.min(h-1,Math.max(0,h*fraction));
+   if(saved){
+     if(saved.exact&&Number.isFinite(saved.coordinate))coordinate=saved.coordinate;
+     else if(saved.anchor>=0){
+       try{const point=textPosition.locate(f.contentDocument,saved.anchor);if(point)coordinate=point.y-(saved.inset||0);}catch(e){}
+     }
+   }
+   scrollY(top(f)+Math.max(0,Math.min(h-1,coordinate)));
    windowFor(i);
  }
  function style(s,background,bold){
-   const p=position();
+   const p=position(true);
    css=s;bg=background;bionic=bold;
    body.style.background=bg;doc.documentElement.style.background=bg;
    frames.forEach(f=>{f.style.background=bg;apply(f);measure(f);});
-   if(p.ready&&!target)seek(p.chapter,p.fraction);
+   if(p.ready&&!target)seek(p.chapter,p.fraction,{anchor:p.anchor,inset:p.inset});
  }
- function snapshot(){
+ function snapshot(withAnchor=false){
    if(target)return {chapter:target.index,fraction:target.fraction,ready:false};
-   const p=position();
+   const p=position(withAnchor);
    if(p.chapter>=0&&p.chapter!==active){active=p.chapter;windowFor(active);}
    // A run of very short chapters may fit within one viewport. Extend the
    // forward buffer as needed, but do not grow it without a limit.
@@ -206,7 +217,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    updateTail();
  });
  window.dsReader={
-   init(list,chapterTitles,i,fraction,s,background,bold){urls=list;titles=chapterTitles;css=s;bg=background;bionic=bold;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction);},
+   init(list,chapterTitles,i,fraction,s,background,bold,saved=null){urls=list;titles=chapterTitles;css=s;bg=background;bionic=bold;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction,saved);},
    style,seek,snapshot
  };
 })();

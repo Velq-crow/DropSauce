@@ -506,7 +506,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		// BaseReaderFragment can otherwise replay its old pending chapter on resume.
 		if (htmlActive && htmlNavigationVersion == navigationVersion) return
 		if (htmlActive && pages.isEmpty()) return
-		val state = (if (htmlActive || settings.isEpubHtmlRendererEnabled) viewModel.getCurrentState() ?: pendingState
+		val state = (if (htmlActive) viewModel.epubNavigationTarget ?: viewModel.getCurrentState()
+			else if (settings.isEpubHtmlRendererEnabled) viewModel.getCurrentState() ?: pendingState
 			else pendingState ?: viewModel.getCurrentState()) ?: return
 		observeHighlights(manga)
 		val mangaChapters = manga.chapters.orEmpty()
@@ -528,8 +529,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (chapters.isEmpty()) return
 			val chapter = chapters.indexOfFirst { it.id == state.chapterId }
 				.takeIf { it >= 0 } ?: return
-			// Progress-only state emissions must not snap a live continuous scroller backwards.
-			if (publisherHtmlView?.chapter == chapter && pendingState == null) return
 			withContext(Dispatchers.IO) {
 				if (wantsHtml()) ensureHtmlTextLength(chapter) else ensureChaptersLoaded(chapter.preloadRange())
 			}
@@ -1532,7 +1531,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun htmlOffset(web: PublisherHtmlView): Int? {
 		if (!web.hasStablePosition) return null
-		if (web.pageCount > 0 && web.pageIndex == 0 || web.fraction <= 0.0) return 0
+		if ((web.pageCount > 0 && web.pageIndex == 0) || web.fraction <= 0.0) return 0
 		val anchor = web.textAnchor() ?: return null
 		return htmlTextMaps.get(web.chapter)?.nativeOffset(anchor)
 	}
@@ -1546,7 +1545,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		// If the current page is artwork-only or a new map has not arrived yet,
 		// preserve the actual chapter/page using the legacy fractional format,
 		// rather than claiming a guessed character offset is exact.
-		val scroll = offset?.let(ReaderState::encodeEpubOffset) ?: (web.fraction * 1000).roundToInt().coerceIn(0, 1000)
+		val scroll = offset?.let { ReaderState.encodeEpubOffset(it) } ?: (web.fraction * 1000).roundToInt().coerceIn(0, 1000)
 		return ReaderState(chapter.id, web.pageIndex, scroll)
 	}
 
@@ -1561,7 +1560,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			// Avoid replacing an exact scroll anchor with a fractional sample while
 			// the next throttled text lookup is pending in the same chapter.
 			val old = viewModel.getCurrentState()
-			if (offset == null && web.pageCount == 0 && old?.chapterId == state.chapterId &&
+			if (offset == null && web.pageCount == 0 && old != null && old.chapterId == state.chapterId &&
 				ReaderState.decodeEpubOffset(old.scroll) != null) return
 			viewModel.onEpubProgressChanged(state.chapterId, offset ?: locator.offset,
 				(web.fraction * 1000).roundToInt(), web.pageIndex, web.pageCount, exactOffset = offset != null)
@@ -1581,6 +1580,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	override fun getCurrentState(): ReaderState? {
 		if (chapters.isEmpty()) return null
 		publisherHtmlView?.let { return htmlReaderState(it) ?: viewModel.getCurrentState() }
+		if (wantsHtml() && verticalView == null && pagerView == null) return viewModel.getCurrentState()
 		val locator = currentLocator().clamped()
 		val chapter = chapters[locator.chapter]
 		val firstChapterPage = pagerView?.let { pages.indexOfFirst { page -> page.chapter == locator.chapter } } ?: 0
@@ -1631,11 +1631,19 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		publisherHtmlView?.let { web ->
 			val target = lastLocator
 			if (htmlTextMaps.get(target.chapter) == null) {
+				htmlNavigationPending = true
+				val version = viewModel.epubNavigationVersion
 				viewLifecycleOwner.lifecycleScope.launch {
 					withContext(Dispatchers.IO) { ensureHtmlTextLength(target.chapter) }
-					if (publisherHtmlView === web && lastLocator == target) web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target))
+					if (publisherHtmlView === web && lastLocator == target && version == viewModel.epubNavigationVersion) {
+						htmlNavigationPending = true
+						web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target))
+					}
 				}
-			} else web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target))
+			} else {
+				htmlNavigationPending = true
+				web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target))
+			}
 			return
 		}
 		if (pagerView != null) {
@@ -1699,13 +1707,24 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun htmlFraction(locator: Locator): Double =
 		locator.offset.toDouble() / (locatorLength(locator.chapter) - 1).coerceAtLeast(1)
 
-		private fun htmlRestorePosition(locator: Locator, pageHint: Int? = null, exact: Boolean = true): PublisherReadingPosition {
+	private fun htmlRestorePosition(locator: Locator, pageHint: Int? = null, exact: Boolean = true): PublisherReadingPosition {
 		val anchor = if (exact && locator.offset > 0) htmlTextMaps.get(locator.chapter)?.anchorAt(locator.offset) else null
 		return PublisherReadingPosition(isPagedMode, "", (pageHint ?: if (locator.offset == 0) 0 else -1).toDouble(),
 			anchor?.index ?: -1, 0.0, htmlFraction(locator), anchor?.quote.orEmpty())
 	}
 
 	private fun renderHtml(container: FrameLayout, locator: Locator, saved: PublisherReadingPosition? = null) {
+		if (publisherHtmlView == null && saved == null && htmlTextMaps.get(locator.chapter) == null) {
+			if (htmlSwitchJob?.isActive == true) return
+			val version = viewModel.epubNavigationVersion
+			htmlSwitchJob = viewLifecycleOwner.lifecycleScope.launch {
+				withContext(Dispatchers.IO) { ensureHtmlTextLength(locator.chapter) }
+				htmlSwitchJob = null
+				if (wantsHtml() && publisherHtmlView == null && version == viewModel.epubNavigationVersion &&
+					viewBinding?.readerContainer === container) renderHtml(container, locator, htmlRestorePosition(locator))
+			}
+			return
+		}
 		lastLocator = locator
 		htmlNavigationVersion = viewModel.epubNavigationVersion
 		if (publisherHtmlView == null) {

@@ -50,6 +50,7 @@ internal class PublisherHtmlView(
 	private var scrollOrigin = 0.0
 	private var scrollCssWidth = 0.0
 	private var scrollChapterHeight = 0.0
+	private var scrollRange = 0.0
 	private var lastAnchorCapture = 0L
 	private var trailingAnchorQueued = false
 	private var pageAnchors: List<PublisherTextAnchor?> = emptyList()
@@ -162,7 +163,16 @@ internal class PublisherHtmlView(
 	} else {
 		(computeVerticalScrollRange() - height).coerceAtLeast(0)
 	}
-	val fraction: Double get() = if (continuous) scrollFraction else if (!ready) pending else {
+	private fun continuousCoordinate(): Double? {
+		if (!ready || scrollCssWidth <= 0 || width <= 0 || scrollChapterHeight <= 0) return null
+		val coordinate = scrollY.toDouble() * scrollCssWidth / width - scrollOrigin
+		return coordinate.takeIf { it >= -2 && it < scrollChapterHeight }?.coerceAtLeast(0.0)
+	}
+
+	val fraction: Double get() = if (continuous) {
+		val coordinate = continuousCoordinate()
+		if (coordinate != null && scrollRange > 0) (coordinate / scrollRange).coerceIn(0.0, 1.0) else scrollFraction
+	} else if (!ready) pending else {
 		val max = maxScroll()
 		if (paged) PublisherPageGeometry.fraction(settledPage, pageCount)
 		else if (max == 0) 0.0 else (scrollY.toDouble() / max).coerceIn(0.0, 1.0)
@@ -269,6 +279,10 @@ internal class PublisherHtmlView(
 
 	private fun openContinuous(index: Int, position: Double, saved: PublisherReadingPosition? = null) {
 		restorePosition = saved
+		capturedPosition = null
+		scrollOrigin = 0.0
+		scrollRange = 0.0
+		scrollChapterHeight = 0.0
 		visibleChapter = index
 		scrollFraction = position
 		pending = position
@@ -346,6 +360,7 @@ internal class PublisherHtmlView(
 						scrollOrigin = result.optDouble("origin", 0.0)
 						scrollCssWidth = result.optDouble("viewportWidth", 0.0)
 						scrollChapterHeight = result.optDouble("chapterHeight", 0.0)
+						scrollRange = result.optDouble("range", scrollChapterHeight)
 						val coordinate = result.optDouble("coordinate", 0.0)
 						val old = capturedPosition?.takeIf { capturedChapter == index && it.layout == layoutKey() }
 						// Cheap window snapshots need not replace a useful text anchor.
@@ -367,6 +382,7 @@ internal class PublisherHtmlView(
 								}
 							}, 360L)
 						}
+						if (initialRestore) android.util.Log.d("HtmlReaderStartup", "restored index=$index coordinate=$coordinate fraction=$scrollFraction anchor=${capturedPosition?.anchor}")
 						restorePosition = null
 						scrollSeekPending = false
 						snapshotRetries = 0
@@ -416,10 +432,8 @@ internal class PublisherHtmlView(
 				0.0, fraction, anchor?.quote.orEmpty())
 		}
 		if (continuous) {
-			if (cached == null || scrollCssWidth <= 0 || width <= 0) return null
-			val y = scrollY.toDouble() * scrollCssWidth / width - scrollOrigin
-			if (y < -2 || y >= scrollChapterHeight) return cached
-			val coordinate = y.coerceAtLeast(0.0)
+			if (cached == null) return null
+			val coordinate = continuousCoordinate() ?: return cached
 			return cached.copy(coordinate = coordinate, anchor = if (abs(coordinate - cached.coordinate) <= 3) cached.anchor else -1,
 				quote = if (abs(coordinate - cached.coordinate) <= 3) cached.quote else "")
 		}
@@ -432,7 +446,11 @@ internal class PublisherHtmlView(
 	fun textAnchor(): PublisherTextAnchor? {
 		if (!hasStablePosition) return null
 		if (paged) return pageAnchors.getOrNull(pageIndex)
-		return capturedPosition?.takeIf { capturedChapter == visibleChapter && it.anchor >= 0 }?.textAnchor()
+		val cached = capturedPosition?.takeIf { capturedChapter == visibleChapter && it.anchor >= 0 } ?: return null
+		val coordinate = if (continuous) continuousCoordinate() ?: return null else scrollY / resources.displayMetrics.density.toDouble()
+		// A throttled callback may still describe the previous line. Never save
+		// that as the new location; use the live fraction until the next anchor.
+		return cached.takeIf { abs(it.coordinate - coordinate) <= 8 }?.textAnchor()
 	}
 
 	private fun queueSingleAnchor() {

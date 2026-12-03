@@ -56,6 +56,10 @@ internal class PublisherHtmlView(
 	private val pageAnchorCache = android.util.LruCache<String, List<PublisherTextAnchor?>>(5)
 	private var singleAnchorQueued = false
 	private var initialRestore = true
+	private val startupTime = android.os.SystemClock.elapsedRealtime()
+	private fun startupLog(stage: String) {
+		if (initialRestore) android.util.Log.d("HtmlReaderStartup", "$stage: ${android.os.SystemClock.elapsedRealtime() - startupTime} ms")
+	}
 	private fun layoutKey() = "${width}x${height}:${resources.displayMetrics.density}:${css.hashCode()}:$bionic:$rtl"
 	private var snapshotQueued = false
 	private var snapshotInFlight = false
@@ -139,6 +143,7 @@ internal class PublisherHtmlView(
 
 			override fun onPageFinished(view: WebView, url: String) {
 				if (disposed) return
+				startupLog("document load callback")
 				if (continuous) {
 					if (key(Uri.parse(url)) == scrollUrl?.let(::key) && !scrollHostLoaded) initializeScrollHost()
 					return
@@ -253,6 +258,7 @@ internal class PublisherHtmlView(
 
 	private fun revealInitialPosition() {
 		if (initialRestore && ready && !disposed) {
+			startupLog("first positioned page ready")
 			initialRestore = false
 			alpha = 1f
 		}
@@ -279,7 +285,7 @@ internal class PublisherHtmlView(
 			val ticket = revision
 			postDelayed({
 				if (!disposed && continuous && revision == ticket && !scrollHostLoaded) fallbackToSingleChapter()
-			}, 10000L)
+			}, 3000L)
 		}
 	}
 
@@ -287,6 +293,10 @@ internal class PublisherHtmlView(
 		if (scrollHostInitializing) return
 		scrollHostInitializing = true
 		val ticket = revision
+		val initialSeek = scrollSeekGeneration
+		val initialStyle = css
+		val initialBackground = scrollBackground
+		val initialBionic = bionic
 		val script = PUBLISHER_SCROLL_SCRIPT + "\nwindow.dsReader.init(" + scrollUrls + "," + scrollTitles + "," + visibleChapter + "," +
 			scrollFraction + "," + JSONObject.quote(css) + "," + JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + "," + restoreJson(restorePosition, false) + "); true;"
 		evaluateJavascript(script) { result ->
@@ -295,6 +305,11 @@ internal class PublisherHtmlView(
 			if (result != "true") { fallbackToSingleChapter(); return@evaluateJavascript }
 			scrollHostLoaded = true
 			scrollHostOpening = false
+			startupLog("continuous host initialized")
+			if (initialSeek == scrollSeekGeneration && initialStyle == css && initialBackground == scrollBackground && initialBionic == bionic) {
+				queueSnapshot()
+				return@evaluateJavascript
+			}
 			evaluateJavascript("window.dsReader.style(" + JSONObject.quote(css) + "," +
 				JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + ");window.dsReader.seek($visibleChapter,$scrollFraction,${restoreJson(restorePosition, false)});") {
 				queueSnapshot()
@@ -363,7 +378,7 @@ internal class PublisherHtmlView(
 				val repeat = snapshotAgain || scrollSeekPending || !ready || result?.optBoolean("ready") != true
 				snapshotAgain = false
 				if (repeat) {
-					if (snapshotRetries++ < 120) queueSnapshot()
+					if (snapshotRetries++ < (if (initialRestore) 45 else 120)) queueSnapshot()
 					else if (scrollSeekPending && !ready) fallbackToSingleChapter()
 				}
 			}
@@ -374,6 +389,7 @@ internal class PublisherHtmlView(
 	// retain the previous single-visibleChapter renderer for this reader session.
 	private fun fallbackToSingleChapter() {
 		if (!continuous || disposed || visibleChapter !in urls.indices) return
+		startupLog("continuous initialization fallback")
 		val index = visibleChapter
 		val position = scrollFraction
 		continuousDisabled = true
@@ -504,6 +520,7 @@ internal class PublisherHtmlView(
 		""".trimIndent()
 		evaluateJavascript(script) { json ->
 			if (disposed || revision != ticket) return@evaluateJavascript
+			startupLog("chapter style and page mapping complete")
 			val anchorTarget = runCatching { JSONObject(json) }.getOrNull()
 			val anchors = anchorTarget?.optJSONArray("anchors")
 			pageAnchors = if (anchors == null) cachedAnchors?.takeIf { it.size == anchorTarget?.optInt("count", -1) }.orEmpty()

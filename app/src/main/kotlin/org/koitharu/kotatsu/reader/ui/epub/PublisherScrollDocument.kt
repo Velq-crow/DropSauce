@@ -110,10 +110,14 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
        f._ready=true;
        apply(f);
        f._observer?.disconnect();
-       f._observer=new ResizeObserver(()=>measure(f));
-       f._observer.observe(d.body);
+       if(typeof ResizeObserver==='function'){
+         f._observer=new ResizeObserver(()=>measure(f));
+         f._observer.observe(d.body);
+       }
        d.addEventListener('load',()=>measure(f),true);
        d.fonts?.ready.then(()=>measure(f));
+       // Measure again after the first layout pass even on older WebViews.
+       requestAnimationFrame(()=>measure(f));
        // A chapter link stays in the outer reading stream, not in a nested frame.
        d.addEventListener('click',e=>{
          const a=e.target.closest?.('a[href]');

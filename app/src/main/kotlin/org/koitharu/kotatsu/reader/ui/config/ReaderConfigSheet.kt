@@ -375,6 +375,9 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
 	@Composable
 	private fun EpubConfigContent(bottomPadding: Dp) {
 		val customFontName = remember(customFontUiRevision) { settings.epubCustomFontName }
+		val bookId = viewModel.getMangaOrNull()?.id
+		var showChapterTitles by remember(bookId) { mutableStateOf(bookId?.let(settings::isEpubChapterTitleEnabled) ?: false) }
+		var formatSceneBreaks by remember(bookId) { mutableStateOf(bookId?.let(settings::isEpubSceneBreakEnabled) ?: false) }
 		var hideTableOfContents by remember { mutableStateOf(settings.isEpubHideTableOfContentsEnabled) }
 		var hideChapterComments by remember { mutableStateOf(settings.isEpubHideChapterCommentsEnabled) }
 		var htmlRendererEnabled by remember { mutableStateOf(settings.isEpubHtmlRendererEnabled) }
@@ -607,6 +610,38 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
 									icon = R.drawable.ic_book_page,
 									shape = pos.shape,
 									enabled = htmlRendererEnabled,
+								)
+							}
+							item { pos ->
+								SwitchSettingsItem(
+									title = stringResource(R.string.epub_book_chapter_title),
+									subtitle = stringResource(R.string.epub_book_chapter_title_summary),
+									checked = showChapterTitles,
+									onCheckedChange = { checked ->
+										bookId?.let { id ->
+											showChapterTitles = checked
+											settings.setEpubChapterTitleEnabled(id, checked)
+										}
+									},
+									icon = R.drawable.ic_book_page,
+									shape = pos.shape,
+									enabled = htmlRendererEnabled && bookId != null,
+								)
+							}
+							item { pos ->
+								SwitchSettingsItem(
+									title = stringResource(R.string.epub_book_scene_break),
+									subtitle = stringResource(R.string.epub_book_scene_break_summary),
+									checked = formatSceneBreaks,
+									onCheckedChange = { checked ->
+										bookId?.let { id ->
+											formatSceneBreaks = checked
+											settings.setEpubSceneBreakEnabled(id, checked)
+										}
+									},
+									icon = R.drawable.ic_horizontal_rule,
+									shape = pos.shape,
+									enabled = htmlRendererEnabled && bookId != null,
 								)
 							}
 							item { pos ->

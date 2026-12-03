@@ -1550,7 +1550,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			paginationKey = null
 			pageRange = null
 			container.removeAllViews()
-			container.isVerticalReadingMode = true
+			viewBinding?.readerContainer?.isVerticalReadingMode = true
 			val web = PublisherHtmlView(requireContext(), local,
 				File(requireContext().filesDir, AppSettings.EPUB_CUSTOM_FONT_FILE), ::onHtmlProgress)
 			publisherHtmlView = web
@@ -1618,7 +1618,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			else -> "start"
 		}
 		val css = buildString {
-			append("html{background-color:$bg!important;color:$fg!important;color-scheme:" + if (dark) "dark}" else "light}")
+			append("html{background-color:$bg!important;color:$fg!important;color-scheme:" + (if (dark) "dark}" else "light}"))
 			append("body{background-color:$bg!important;color:$fg!important;}")
 			append("::selection{background:$highlight;color:$fg}")
 			if (dark || settings.epubTheme == EPUB_THEME_CUSTOM) {

@@ -45,7 +45,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    const i=Number(f.dataset.chapter);
    const h=Math.max(1,f.offsetHeight-(i===urls.length-1?window.innerHeight:0));
    const coordinate=Math.max(0,window.scrollY-top(f));
-   const p={chapter:i,fraction:Math.max(0,Math.min(1,coordinate/h)),ready:!!f._ready,coordinate,origin:top(f),viewportWidth:window.innerWidth,chapterHeight:f.offsetHeight};
+   const p={chapter:i,fraction:Math.max(0,Math.min(1,coordinate/h)),ready:!!f._ready,coordinate,origin:top(f),viewportWidth:window.innerWidth,chapterHeight:f.offsetHeight,range:h};
    if(withAnchor&&p.ready){try{Object.assign(p,textPosition.capture(f.contentDocument,0,coordinate,window.innerWidth,window.innerHeight,false));}catch(e){}}
    return p;
  }
@@ -91,6 +91,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
      const measured=Math.ceil(Math.max(rect.bottom,rect.top+b.scrollHeight)+(parseFloat(styles.marginBottom)||0));
      const h=Math.max(1,Math.min(2000000,measured)), old=f.offsetHeight;
      if(Math.abs(h-old)>1){
+       textPosition.invalidateGeometry(f.contentDocument);
        const above=top(f)+old<=window.scrollY+1, before=window.scrollY;
        f.style.height=h+'px';
        updateTail();

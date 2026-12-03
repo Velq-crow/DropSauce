@@ -279,6 +279,7 @@ internal class PublisherHtmlView(
 				s.textContent=$styleText;
 				const body=document.body;
 				if(!body)return;
+				${PUBLISHER_COMMENT_FOOTER_SCRIPT}(body);
 				const existing=body.querySelectorAll('b[data-dropsauce-bionic]');
 				if(!$bionic){
 					existing.forEach(e=>e.replaceWith(document.createTextNode(e.textContent)));

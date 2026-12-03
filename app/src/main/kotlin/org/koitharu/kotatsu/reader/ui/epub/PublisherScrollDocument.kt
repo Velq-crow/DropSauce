@@ -12,7 +12,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  const hostStyle=doc.createElement('style');
  hostStyle.textContent='html,body{margin:0;padding:0;overflow-x:hidden;overflow-anchor:none;} iframe{display:block;width:100%;border:0;margin:0;padding:0;overflow:hidden;overflow-anchor:none;}';
  doc.head.appendChild(hostStyle);
- let urls=[], css='', bionic=false, bg='#fff', active=-1, target=null, lastHeight=0;
+ let urls=[], titles=[], css='', bionic=false, bg='#fff', active=-1, target=null, lastHeight=0;
  let updating=false;
  function updateTail(){
    const last=body.lastElementChild;
@@ -48,6 +48,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
      const d=f.contentDocument,b=d.body;
      if(!b)return;
      ${PUBLISHER_COMMENT_FOOTER_SCRIPT}(b);
+     ${PUBLISHER_READING_ENHANCEMENTS_SCRIPT}(b,titles[Number(f.dataset.chapter)]);
      let st=d.getElementById('__dropsauce_style');
      if(!st){st=d.createElementNS('http://www.w3.org/1999/xhtml','style');st.id='__dropsauce_style';(d.head||d.documentElement).appendChild(st);}
      const cap=Math.max(120,window.innerHeight-32);
@@ -56,7 +57,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
      if(!bionic){existing.forEach(e=>e.replaceWith(d.createTextNode(e.textContent)));if(existing.length)b.normalize();}
      else if(!existing.length){
        const walker=d.createTreeWalker(b,NodeFilter.SHOW_TEXT),nodes=[];
-       while(walker.nextNode()){const n=walker.currentNode,p=n.parentElement;if(p&&!p.closest('svg,math,script,style,pre,code,ruby,rt,textarea,button'))nodes.push(n);}
+       while(walker.nextNode()){const n=walker.currentNode,p=n.parentElement;if(p&&!p.closest('svg,math,script,style,pre,code,ruby,rt,textarea,button,[data-dropsauce-chapter-heading],[data-dropsauce-scene-break]'))nodes.push(n);}
        for(const n of nodes){
          const re=/[A-Za-z]+/g,t=n.nodeValue,out=d.createDocumentFragment();
          let m,last=0,changed=false;
@@ -205,7 +206,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    updateTail();
  });
  window.dsReader={
-   init(list,i,fraction,s,background,bold){urls=list;css=s;bg=background;bionic=bold;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction);},
+   init(list,chapterTitles,i,fraction,s,background,bold){urls=list;titles=chapterTitles;css=s;bg=background;bionic=bold;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction);},
    style,seek,snapshot
  };
 })();

@@ -211,6 +211,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		binding.root.post(::updateTopClearances)
 		settings.observeAsFlow(AppSettings.KEY_EPUB_HTML_RENDERER) { isEpubHtmlRendererEnabled }
 			.observe(viewLifecycleOwner) { if (chapters.isNotEmpty()) renderMode(currentLocator()) }
+		settings.observeAsFlow(AppSettings.KEY_EPUB_HIDE_CHAPTER_COMMENTS) { isEpubHideChapterCommentsEnabled }
+			.observe(viewLifecycleOwner) { updateHtmlStyle() }
 		viewModel.isHighlightPicking.observe(viewLifecycleOwner) { if (it) useNativeForTextTools() }
 		settings.observeAsFlow(AppSettings.KEY_EPUB_THEME) { epubTheme }
 			.observe(viewLifecycleOwner) {
@@ -1664,6 +1666,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			append("html{background-color:$bg!important;color:$fg!important;color-scheme:" + (if (dark) "dark}" else "light}"))
 			append("body{background-color:$bg!important;color:$fg!important;}")
 			append("::selection{background:$highlight;color:$fg}")
+			if (settings.isEpubHideChapterCommentsEnabled) append(PUBLISHER_HIDE_COMMENT_FOOTER_CSS)
 			// Publisher dimensions must never make artwork wider or taller than the reading viewport.
 			append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:calc(100vh - 32px)!important;height:auto!important;object-fit:contain!important;box-sizing:border-box!important;}")
 			append("body :is(figure,picture){max-width:100%!important;box-sizing:border-box!important;}")

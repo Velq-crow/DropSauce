@@ -14,6 +14,7 @@ import org.koitharu.kotatsu.reader.ui.ReaderState
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableDeferred
 
 @Singleton
 class HistoryUpdateUseCase @Inject constructor(
@@ -21,49 +22,39 @@ class HistoryUpdateUseCase @Inject constructor(
 ) {
 
 	private val pendingLock = Any()
-	private val pending = HashMap<Long, Job>()
+	private val pending = HashMap<Long, CompletableDeferred<Unit>>()
 
 	/** Read history only after any final save from the just-closed reader has completed. */
 	suspend fun awaitPendingSave(mangaId: Long) {
 		while (true) {
-			val job = synchronized(pendingLock) { pending[mangaId] } ?: return
-			job.join()
-			synchronized(pendingLock) { if (pending[mangaId] === job) pending.remove(mangaId) }
-		}
-	}
-
-	suspend operator fun invoke(manga: Manga, readerState: ReaderState, percent: Float) {
-		historyRepository.addOrUpdate(
-			manga = manga,
-			chapterId = readerState.chapterId,
-			page = readerState.page,
-			scroll = readerState.scroll,
-			percent = percent,
-			force = false,
-		)
-	}
-
-	fun invokeAsync(
-		manga: Manga,
-		readerState: ReaderState,
-		percent: Float,
-	): Job {
-		val job = synchronized(pendingLock) {
+			val job = synchronized(pendingLock) {
 			val previous = pending[manga.id]
+			val committed = CompletableDeferred<Unit>()
 			val next = processLifecycleScope.launch(Dispatchers.Default, CoroutineStart.LAZY) {
-				previous?.join()
+				previous?.await()
 				runCatchingCancellable {
 					withContext(NonCancellable) {
-						invoke(manga, readerState, percent)
+						historyRepository.addOrUpdate(
+							manga = manga,
+							chapterId = readerState.chapterId,
+							page = readerState.page,
+							scroll = readerState.scroll,
+							percent = percent,
+							force = false,
+							onCommitted = { committed.complete(Unit) },
+						)
 					}
 				}.onFailure { it.printStackTraceDebug() }
 			}
-			pending[manga.id] = next
-			next.invokeOnCompletion {
+			pending[manga.id] = committed
+			fun finish() {
+				committed.complete(Unit)
 				synchronized(pendingLock) {
-					if (pending[manga.id] === next) pending.remove(manga.id)
+					if (pending[manga.id] === committed) pending.remove(manga.id)
 				}
 			}
+			// A failed/cancelled write must never leave a new reader waiting forever.
+			next.invokeOnCompletion { finish() }
 			next
 		}
 		job.start()

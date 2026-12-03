@@ -13,6 +13,8 @@ import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
+import androidx.core.graphics.withClip
+import androidx.core.graphics.withTranslation
 import kotlin.math.sqrt
 import kotlin.math.roundToInt
 
@@ -34,13 +36,8 @@ internal class PublisherChapterTransition private constructor(
 		private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 		var offset = 0f
 		override fun draw(canvas: Canvas) {
-			val saved = canvas.save()
-			try {
-				canvas.clipRect(viewport)
-				canvas.translate(offset, 0f)
-				canvas.drawBitmap(bitmap, null, viewport, paint)
-			} finally {
-				canvas.restoreToCount(saved)
+			canvas.withClip(viewport) {
+				withTranslation(offset, 0f) { drawBitmap(bitmap, null, viewport, paint) }
 			}
 		}
 		override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }

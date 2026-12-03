@@ -167,9 +167,10 @@ internal class PublisherHtmlView(
 
 			override fun onPageFinished(view: WebView, url: String) {
 				if (disposed) return
-				val ticket = revision
+				// Engine capability is independent of chapter revisions: applyStyle
+				// advances revision before this callback returns on single chapters.
 				evaluateJavascript("!!window.CSS?.highlights && typeof window.Highlight==='function'") { supported ->
-					if (!disposed && ticket == revision) supportsTextDecorations = supported == "true"
+					if (!disposed) supportsTextDecorations = supported == "true"
 				}
 				if (continuous) {
 					if (key(Uri.parse(url)) == scrollUrl?.let(::key) && !scrollHostLoaded) initializeScrollHost()

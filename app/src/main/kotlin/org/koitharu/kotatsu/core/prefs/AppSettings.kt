@@ -414,9 +414,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_EPUB_PAGED_TAP_GESTURES, false)
 		set(value) = prefs.edit { putBoolean(KEY_EPUB_PAGED_TAP_GESTURES, value) }
 
-	var isEpubHtmlRendererEnabled: Boolean
-		get() = prefs.getBoolean(KEY_EPUB_HTML_RENDERER, false)
-		set(value) = prefs.edit { putBoolean(KEY_EPUB_HTML_RENDERER, value) }
+	// HTML5 is the standard novel renderer; old opt-in values are intentionally ignored.
+	val isEpubHtmlRendererEnabled: Boolean get() = true
 
 	// Reading enhancements belong to a specific novel, not the global reader theme.
 	fun isEpubChapterTitleEnabled(mangaId: Long): Boolean =
@@ -426,20 +425,6 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		prefs.edit { putBoolean(KEY_EPUB_BOOK_CHAPTER_TITLE + mangaId, value) }
 	}
 
-	fun isEpubSceneBreakEnabled(mangaId: Long): Boolean =
-		prefs.getBoolean(KEY_EPUB_BOOK_SCENE_BREAK + mangaId, false)
-
-	fun setEpubSceneBreakEnabled(mangaId: Long, value: Boolean) {
-		prefs.edit { putBoolean(KEY_EPUB_BOOK_SCENE_BREAK + mangaId, value) }
-	}
-
-	var isEpubHideTableOfContentsEnabled: Boolean
-		get() = prefs.getBoolean(KEY_EPUB_HIDE_TABLE_OF_CONTENTS, false)
-		set(value) = prefs.edit { putBoolean(KEY_EPUB_HIDE_TABLE_OF_CONTENTS, value) }
-
-	var isEpubHideChapterCommentsEnabled: Boolean
-		get() = prefs.getBoolean(KEY_EPUB_HIDE_CHAPTER_COMMENTS, false)
-		set(value) = prefs.edit { putBoolean(KEY_EPUB_HIDE_CHAPTER_COMMENTS, value) }
 
 	var isEpubPublisherStyleEnabled: Boolean
 		get() = prefs.getBoolean(KEY_EPUB_PUBLISHER_STYLE, false)

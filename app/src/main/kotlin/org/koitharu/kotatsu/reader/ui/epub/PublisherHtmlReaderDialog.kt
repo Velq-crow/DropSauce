@@ -4,6 +4,7 @@ import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
+import java.io.DataInputStream
 import java.io.File
 import java.util.Locale
 import java.util.zip.ZipFile
@@ -65,13 +66,8 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 				val stream = if (mime == "application/xhtml+xml" && entry.size in 1L..MAX_XHTML_REPAIR_BYTES) {
 					val bytes = zip.getInputStream(entry).use { input ->
 						val buffer = ByteArray(entry.size.toInt())
-						var offset = 0
-						while (offset < buffer.size) {
-							val count = input.read(buffer, offset, buffer.size - offset)
-							if (count <= 0) break
-							offset += count
-						}
-						if (offset == buffer.size && input.read() == -1) buffer else null
+						runCatching { DataInputStream(input).readFully(buffer) }.getOrNull()
+							?.let { buffer.takeIf { input.read() == -1 } }
 					}
 					if (bytes == null) zip.getInputStream(entry)
 					else ByteArrayInputStream(PublisherXhtmlCompatibility.repair(bytes))

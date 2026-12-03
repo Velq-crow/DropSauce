@@ -338,7 +338,7 @@ internal class PublisherHtmlView(
 		val initialBackground = scrollBackground
 		val initialBionic = bionic
 		val script = PUBLISHER_SCROLL_SCRIPT + "\nwindow.dsReader.init(" + scrollUrls + "," + scrollTitles + "," + visibleChapter + "," +
-			scrollFraction + "," + JSONObject.quote(css) + "," + JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + "," + restoreJson(restorePosition, false) + "); true;"
+			scrollFraction + "," + JSONObject.quote(css) + "," + JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + "," + restoreJson(restorePosition, false) + "," + (remote?.hasChapters == true) + "); true;"
 		evaluateJavascript(script) { result ->
 			if (disposed || ticket != revision || !continuous) return@evaluateJavascript
 			scrollHostInitializing = false
@@ -664,6 +664,10 @@ internal class PublisherHtmlView(
 		""".trimIndent()
 		fun sample() {
 			if (disposed || revision != ticket || paged || continuous) return
+			if (chapterLoadFailed) {
+				onProgress()
+				return
+			}
 			if (android.os.SystemClock.uptimeMillis() - started >= timeout) {
 				breadcrumb("HtmlReader") { "single restore timed out attempts=$attempts requestedFraction=$pending ${diagnosticPosition()}" }
 				scrollRestoreFailed = true

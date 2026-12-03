@@ -1,0 +1,71 @@
+name: HTML5 PR Validation
+
+# Fork-only validation. The workflow is not part of the upstream PR.
+on:
+  push:
+    branches:
+      - validation/html5-reader
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: html5-pr-validation
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Build GithubDebug and run unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout exact submission commit
+        uses: actions/checkout@v4
+        with:
+          ref: a3e00b7f9219de2304e009ae407ac44f59f0eeeb
+          persist-credentials: false
+
+      - name: Record validated commit
+        run: |
+          git rev-parse HEAD
+          echo "Validated source: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fetch JPEG XL and recursive submodules
+        run: git submodule update --init --recursive
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Grant Gradle wrapper execute permission
+        run: chmod +x gradlew
+
+      - name: Build maintainer-requested debug variant
+        run: ./gradlew :app:assembleGithubDebug --no-daemon --stacktrace
+
+      - name: Run GithubDebug unit tests
+        run: ./gradlew :app:testGithubDebugUnitTest --no-daemon --stacktrace
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: github-debug-unit-test-results
+          path: |
+            app/build/reports/tests/testGithubDebugUnitTest/
+            app/build/test-results/testGithubDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DropSauce-github-debug-a3e00b7
+          path: app/build/outputs/apk/github/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30

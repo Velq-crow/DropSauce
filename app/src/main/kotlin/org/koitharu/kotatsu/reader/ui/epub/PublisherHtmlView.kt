@@ -117,6 +117,9 @@ internal class PublisherHtmlView(
 	private var spokenDecoration: JSONObject? = null
 	private var paintedDecorations: String? = null
 	var onTextAction: ((Int, PublisherHtmlTextSelection) -> Unit)? = null
+	var availableTextActions: ((PublisherHtmlTextSelection) -> Set<Int>)? = null
+	private var selectionActions: Set<Int>? = null
+	private var selectionQuery = 0
 	val hasTextSelection get() = selectionMode != null
 	var supportsTextDecorations: Boolean? = null
 		private set
@@ -190,13 +193,16 @@ internal class PublisherHtmlView(
 			override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
 				if (!callback.onCreateActionMode(mode, menu)) return false
 				selectionMode = mode
+				selectionActions = null
 				parent?.requestDisallowInterceptTouchEvent(true)
 				addTextActions(menu)
+				refreshTextActions(mode)
 				return true
 			}
 			override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
 				callback.onPrepareActionMode(mode, menu)
 				addTextActions(menu)
+				refreshTextActions(mode)
 				return true
 			}
 			override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
@@ -209,7 +215,11 @@ internal class PublisherHtmlView(
 				return true
 			}
 			override fun onDestroyActionMode(mode: ActionMode) {
-				if (selectionMode === mode) selectionMode = null
+				if (selectionMode === mode) {
+					selectionMode = null
+					selectionActions = null
+					selectionQuery++
+				}
 				parent?.requestDisallowInterceptTouchEvent(false)
 				callback.onDestroyActionMode(mode)
 				if (paged && ready) reconcilePage()
@@ -223,12 +233,25 @@ internal class PublisherHtmlView(
 
 	private fun addTextActions(menu: Menu) {
 		fun add(id: Int, title: Int) {
-			if (menu.findItem(id) == null) menu.add(Menu.NONE, id, Menu.NONE, title)
-				.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+			val item = menu.findItem(id) ?: menu.add(Menu.NONE, id, Menu.NONE, title)
+				.also { it.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM) }
+			item.isVisible = selectionActions?.contains(id) != false
 		}
 		add(TEXT_DICTIONARY, R.string.dictionary)
 		add(TEXT_HIGHLIGHT, R.string.highlight)
 		add(TEXT_REMOVE_HIGHLIGHT, R.string.remove_highlight_action)
+	}
+
+	private fun refreshTextActions(mode: ActionMode) {
+		val ticket = ++selectionQuery
+		readSelection { selection ->
+			if (selectionMode !== mode || ticket != selectionQuery || disposed) return@readSelection
+			val actions = selection?.let { availableTextActions?.invoke(it) } ?: emptySet()
+			if (actions != selectionActions) {
+				selectionActions = actions
+				mode.invalidate()
+			}
+		}
 	}
 
 	private fun JSONObject.anchorValue(): PublisherTextAnchor =
@@ -1135,6 +1158,7 @@ internal class PublisherHtmlView(
 		selectionMode?.finish()
 		selectionMode = null
 		onTextAction = null
+		availableTextActions = null
 		disposed = true
 		cancelChapterTransition()
 		cancelPageAnimation()

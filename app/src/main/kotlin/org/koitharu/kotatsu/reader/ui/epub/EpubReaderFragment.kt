@@ -1646,15 +1646,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		web.configure(css, backgroundColor, isPagedMode, isRtlPagedMode, settings.isEpubBionicReadingEnabled)
 	}
 
-	/** Legacy overflow action is also a renderer toggle. */
-	fun showPublisherHtml() {
-		if (chapters.isEmpty() || chapters.any { !it.url.toUri().isZipUri() }) {
-			Toast.makeText(requireContext(), R.string.epub_html_local_only, Toast.LENGTH_SHORT).show()
-			return
-		}
-		settings.isEpubHtmlRendererEnabled = !settings.isEpubHtmlRendererEnabled
-	}
-
 	fun showBookSearch() {
 		var locators: List<Locator> = emptyList()
 		BookSearch.show(

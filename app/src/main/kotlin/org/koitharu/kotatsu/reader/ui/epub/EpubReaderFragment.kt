@@ -157,6 +157,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private var publisherHtmlView: PublisherHtmlView? = null
 	private var htmlLoadingChapter = -1
 	private var htmlProgressJob: Job? = null
+	private var htmlSwitchJob: Job? = null
 	private val chapterDividerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 	private val chapterDividerDecoration = object : RecyclerView.ItemDecoration() {
 		override fun onDrawOver(canvas: Canvas, parent: RecyclerView, state: RecyclerView.State) {
@@ -498,10 +499,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			// Progress-only state emissions must not snap a live continuous scroller backwards.
 			if (publisherHtmlView?.chapter == chapter && pendingState == null) return
 			withContext(Dispatchers.IO) {
-				if (wantsHtml()) ensureChapterLoaded(chapter) else ensureChaptersLoaded(chapter.preloadRange())
+				if (wantsHtml()) ensureHtmlTextLength(chapter) else ensureChaptersLoaded(chapter.preloadRange())
 			}
 			val offset = ReaderState.decodeEpubOffset(state.scroll)
-				?: (chapters[chapter].text.length.toLong() * state.scroll.coerceIn(0, 1000) / 1000).toInt()
+				?: (locatorLength(chapter).toLong() * state.scroll.coerceIn(0, 1000) / 1000).toInt()
 			renderMode(
 				Locator(chapter, offset),
 				state.page.takeIf { isPagedMode },
@@ -576,10 +577,33 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}
 			chapter.error = null
 			chapter.content = parseChapter(chapter, raw)
+			chapter.htmlTextLength = chapter.content?.length
 		}
 	}
 
-	private fun parseChapter(chapter: NativeChapter, raw: String): Spanned {
+	// The HTML renderer only needs a lightweight estimate for interoperability with native
+	// character-based history. Do not decode the same images into Android bitmaps as Chromium.
+	private fun ensureHtmlTextLength(index: Int) {
+		val chapter = chapters.getOrNull(index) ?: return
+		if (chapter.htmlTextLength != null || chapter.content != null) return
+		synchronized(chapter) {
+			if (chapter.htmlTextLength != null || chapter.content != null) return
+			val source = chapterContent ?: return
+			val length = runCatching {
+				parseChapter(chapter, source.loadHtml(chapter.url), loadImages = false).length
+			}.getOrNull()
+			if (length != null) chapter.htmlTextLength = length
+		}
+	}
+
+	private fun locatorLength(index: Int): Int {
+		val chapter = chapters[index]
+		return if (publisherHtmlView != null || wantsHtml()) {
+			chapter.content?.length ?: chapter.htmlTextLength ?: chapter.text.length
+		} else chapter.text.length
+	}
+
+	private fun parseChapter(chapter: NativeChapter, raw: String, loadImages: Boolean = true): Spanned {
 		val document = Jsoup.parse(raw)
 		document.select("script,style,noscript").remove()
 		document.select("svg").forEach { svg ->
@@ -590,7 +614,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val parsed = HtmlCompat.fromHtml(
 			document.body().html(),
 			HtmlCompat.FROM_HTML_MODE_LEGACY,
-			Html.ImageGetter { source -> loadEpubImage(chapter, source) },
+			if (loadImages) Html.ImageGetter { source -> loadEpubImage(chapter, source) } else null,
 			null,
 		).trimmed().withPlainSpaces()
 		return SpannedString(parsed).takeIf { it.isNotEmpty() } ?: EMPTY_CHAPTER_TEXT
@@ -791,6 +815,19 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			return
 		}
 		if (publisherHtmlView != null) {
+			if (chapters.getOrNull(locator.chapter)?.content == null && htmlSwitchJob?.isActive != true) {
+				val oldView = publisherHtmlView
+				htmlSwitchJob = viewLifecycleOwner.lifecycleScope.launch {
+					withContext(Dispatchers.IO) { ensureChapterLoaded(locator.chapter) }
+					htmlSwitchJob = null
+					if (!wantsHtml() && publisherHtmlView === oldView) {
+						destroyHtmlView()
+						renderMode(locator, pageInChapter, centered)
+					}
+				}
+				return
+			}
+			if (htmlSwitchJob?.isActive == true) return
 			destroyHtmlView()
 			verticalView = null
 			pagerView = null
@@ -1374,7 +1411,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun currentLocator(): Locator {
 		publisherHtmlView?.let { web ->
 			val index = web.chapter.takeIf { it in chapters.indices } ?: return lastLocator.clamped()
-			return Locator(index, ((chapters[index].text.length - 1).coerceAtLeast(0) * web.fraction).roundToInt())
+			return Locator(index, ((locatorLength(index) - 1).coerceAtLeast(0) * web.fraction).roundToInt())
 		}
 		// mid-restore the views are not at the target position yet; trust the target instead
 		// so idle/pause saves and scheduled reflows never capture a transient page 0
@@ -1533,7 +1570,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		chapters.all { it.url.toUri().isZipUri() && !it.url.toUri().fragment.isNullOrBlank() }
 
 	private fun htmlFraction(locator: Locator): Double =
-		locator.offset.toDouble() / (chapters[locator.chapter].text.length - 1).coerceAtLeast(1)
+		locator.offset.toDouble() / (locatorLength(locator.chapter) - 1).coerceAtLeast(1)
 
 	private fun renderHtml(container: FrameLayout, locator: Locator) {
 		if (publisherHtmlView == null) {
@@ -1570,21 +1607,25 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun onHtmlProgress() {
 		val web = publisherHtmlView ?: return
 		val chapter = chapters.getOrNull(web.chapter) ?: return
-		if (chapter.content == null && htmlLoadingChapter != web.chapter) {
+		if (htmlLoadingChapter != web.chapter) {
 			htmlProgressJob?.cancel()
 			val index = web.chapter
 			htmlLoadingChapter = index
 			htmlProgressJob = viewLifecycleOwner.lifecycleScope.launch {
-				withContext(Dispatchers.IO) { ensureChapterLoaded(index) }
-				htmlLoadingChapter = -1
+				withContext(Dispatchers.IO) { ensureHtmlTextLength(index) }
 				if (publisherHtmlView?.chapter == index) scheduleProgress()
+				// Match the visual prefetch window; only cache text lengths, not decoded images.
+				for (neighbour in listOf(index + 1, index - 1, index + 2)) {
+					withContext(Dispatchers.IO) { ensureHtmlTextLength(neighbour) }
+				}
 			}
-		} else if (chapter.content != null) {
-			scheduleProgress()
 		}
+		if (chapter.content != null || chapter.htmlTextLength != null) scheduleProgress()
 	}
 
 	private fun destroyHtmlView() {
+		htmlSwitchJob?.cancel()
+		htmlSwitchJob = null
 		htmlProgressJob?.cancel()
 		htmlProgressJob = null
 		htmlLoadingChapter = -1
@@ -2083,6 +2124,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	) {
 		@Volatile
 		var content: Spanned? = null
+		@Volatile
+		var htmlTextLength: Int? = null
 		val text: Spanned get() = content ?: EMPTY_CHAPTER_TEXT
 
 		/** Why the last load failed; null with [failedAttempts] > 0 means the source sent no text. */
@@ -2207,7 +2250,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun Locator.clamped(): Locator {
 		if (chapters.isEmpty()) return Locator(0, 0)
 		val c = chapter.coerceIn(chapters.indices)
-		return Locator(c, offset.coerceIn(0, chapters[c].text.length.coerceAtLeast(1) - 1))
+		return Locator(c, offset.coerceIn(0, locatorLength(c).coerceAtLeast(1) - 1))
 	}
 
 	companion object {

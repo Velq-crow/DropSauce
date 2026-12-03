@@ -8,4 +8,6 @@
     <string name="epub_html_renderer_summary" translatable="false">Render local EPUB artwork and CSS in the standard reader. Native mode remains available for exact highlights and text-to-speech.</string>
     <string name="epub_hide_chapter_comments" translatable="false">Hide chapter comment links</string>
     <string name="epub_hide_chapter_comments_summary" translatable="false">Hide chapter comment footers in the HTML5 reader; other links and footnotes are preserved.</string>
+    <string name="epub_hide_table_of_contents" translatable="false">Hide table of contents</string>
+    <string name="epub_hide_table_of_contents_summary" translatable="false">Skip standalone contents pages in the HTML5 reader. The chapter navigation menu stays available.</string>
 </resources>

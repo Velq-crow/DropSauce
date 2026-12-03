@@ -52,7 +52,8 @@ internal class PublisherHtmlView(
 	private var scrollChapterHeight = 0.0
 	private var lastAnchorCapture = 0L
 	private var trailingAnchorQueued = false
-		private var pageAnchors: List<PublisherTextAnchor?> = emptyList()
+	private var pageAnchors: List<PublisherTextAnchor?> = emptyList()
+	private val pageAnchorCache = android.util.LruCache<String, List<PublisherTextAnchor?>>(5)
 	private var singleAnchorQueued = false
 	private var initialRestore = true
 	private fun layoutKey() = "${width}x${height}:${resources.displayMetrics.density}:${css.hashCode()}:$bionic:$rtl"
@@ -446,6 +447,9 @@ internal class PublisherHtmlView(
 		val pageEndScript = PUBLISHER_PAGE_END_SCRIPT
 		val savedPosition = restorePosition
 		val savedJson = restoreJson(savedPosition, paged)
+		val cacheKey = "$visibleChapter:${layoutKey()}"
+		val cachedAnchors = if (paged) pageAnchorCache.get(cacheKey) else null
+		val cachedCount = cachedAnchors?.size ?: -1
 		pageAnchors = emptyList()
 		val script = """
 			(function(){
@@ -493,7 +497,8 @@ internal class PublisherHtmlView(
 					const point=p.locate(document,saved.anchor,saved.quote||'');
 					if(point){result.page=Math.floor((point.x+window.scrollX+1)/window.innerWidth);result.y=point.y+window.scrollY-saved.inset;}
 				}
-				if($paged)result.anchors=p.pages(document,window.innerWidth,count);
+				if($paged&&count!==$cachedCount)result.anchors=p.pages(document,window.innerWidth,count);
+				result.count=count;
 				return result;
 			})()
 		""".trimIndent()
@@ -501,9 +506,11 @@ internal class PublisherHtmlView(
 			if (disposed || revision != ticket) return@evaluateJavascript
 			val anchorTarget = runCatching { JSONObject(json) }.getOrNull()
 			val anchors = anchorTarget?.optJSONArray("anchors")
-			pageAnchors = if (anchors == null) emptyList() else List(anchors.length()) { i ->
+			pageAnchors = if (anchors == null) cachedAnchors?.takeIf { it.size == anchorTarget?.optInt("count", -1) }.orEmpty()
+			else List(anchors.length()) { i ->
 				anchors.optJSONObject(i)?.let { PublisherTextAnchor(it.optInt("anchor", -1), it.optString("quote")) }
 			}
+			if (paged && pageAnchors.isNotEmpty() && anchors != null) pageAnchorCache.put(cacheKey, pageAnchors)
 			if (!paged) {
 				postDelayed({
 					if (!disposed && revision == ticket) {
@@ -794,6 +801,7 @@ internal class PublisherHtmlView(
 		stopLoading()
 		(parent as? android.view.ViewGroup)?.removeView(this)
 		destroy()
+		pageAnchorCache.evictAll()
 		epubResources.close()
 	}
 }

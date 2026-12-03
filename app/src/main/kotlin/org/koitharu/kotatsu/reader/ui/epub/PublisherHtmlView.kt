@@ -77,6 +77,8 @@ internal class PublisherHtmlView(
 	private var verticalGesture = false
 	private var correctingVerticalScroll = false
 	private var chapterTransition: PublisherChapterTransition? = null
+	private var chapterTransitionGeneration = 0
+	private val defaultOverscrollMode = overScrollMode
 
 	init {
 		setTag(R.id.tag_epub_selectable_text, true)
@@ -171,10 +173,13 @@ internal class PublisherHtmlView(
 				if (chapterTransition === it) chapterTransition = null
 			}
 			chapterTransition = transition
-			if (transition != null) postDelayed({
-				// A failed or unusually slow chapter must not permanently cover the reader.
-				if (chapterTransition === transition) transition.close()
-			}, 6000L)
+			if (transition != null) {
+				val generation = ++chapterTransitionGeneration
+				postDelayed({
+					// Avoid retaining the outgoing bitmap in a delayed callback.
+					if (chapterTransitionGeneration == generation) cancelChapterTransition()
+				}, 6000L)
+			}
 		}
 		revision++
 		ready = false
@@ -201,7 +206,7 @@ internal class PublisherHtmlView(
 		bionic = boldPrefixes
 		isHorizontalScrollBarEnabled = !paged
 		isVerticalScrollBarEnabled = !paged
-		overScrollMode = if (paged) OVER_SCROLL_NEVER else OVER_SCROLL_IF_CONTENT_SCROLLS
+		overScrollMode = if (paged) OVER_SCROLL_NEVER else defaultOverscrollMode
 		if (oldChapter >= 0 && oldContinuous != continuous) {
 			revision++
 			ready = false
@@ -395,6 +400,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun cancelChapterTransition() {
+		chapterTransitionGeneration++
 		val transition = chapterTransition
 		chapterTransition = null
 		transition?.close()
@@ -548,7 +554,12 @@ internal class PublisherHtmlView(
 	}
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {
-		if (paged && chapterTransition != null) return true
+		if (paged && chapterTransition != null) {
+			pageTouchActive = false
+			swipe = false
+			verticalGesture = false
+			return true
+		}
 		when (event.actionMasked) {
 			MotionEvent.ACTION_DOWN -> {
 				downX = event.x; downY = event.y

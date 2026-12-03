@@ -625,7 +625,7 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
 									},
 									icon = R.drawable.ic_book_page,
 									shape = pos.shape,
-									enabled = htmlRendererEnabled && bookId != null,
+									enabled = bookId != null,
 								)
 							}
 							item { pos ->
@@ -641,7 +641,7 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
 									},
 									icon = R.drawable.ic_horizontal_rule,
 									shape = pos.shape,
-									enabled = htmlRendererEnabled && bookId != null,
+									enabled = bookId != null,
 								)
 							}
 							item { pos ->

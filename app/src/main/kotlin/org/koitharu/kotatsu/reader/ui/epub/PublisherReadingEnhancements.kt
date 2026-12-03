@@ -2,7 +2,7 @@ package org.koitharu.kotatsu.reader.ui.epub
 
 /**
  * Keep the original chapter content and character offsets intact. Mark standalone
- * asterisk paragraphs once, and insert a display-only heading when one is missing.
+ * separator paragraphs once, and insert a display-only heading when one is missing.
  * CSS switches the enhancements on/off, without having to reload the EPUB.
  */
 internal const val PUBLISHER_READING_ENHANCEMENTS_SCRIPT = """
@@ -13,7 +13,7 @@ internal const val PUBLISHER_READING_ENHANCEMENTS_SCRIPT = """
   const text=e=>e.textContent.replace(/[\s\u200B\uFEFF]+/g,' ').trim();
   const normalize=s=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
   for(const block of root.querySelectorAll('p,div,center')){
-    if(!/^\*(?:\s*\*){1,2}$/.test(text(block)))continue;
+    if(!/^[=*_━-](?:\s*[=*_━-])+$/.test(text(block)))continue;
     if(block.closest('pre,code,svg,math,table,nav,blockquote,aside,figure,a'))continue;
     if(block.querySelector('p,div,center,br,hr,img,svg,math,video,a,button,input,table'))continue;
     block.setAttribute('data-dropsauce-scene-break','true');

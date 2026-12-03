@@ -49,7 +49,7 @@ internal class NativeChapterHeading(
 	}
 }
 
-/** Suppress only the drawing of asterisks, not their characters or measured width. */
+/** Suppress only the drawing of separator symbols, not their characters or measured width. */
 internal class NativeSceneMarkerSpan : ReplacementSpan() {
 	override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int =
 		ceil(paint.measureText(text, start, end)).toInt()

@@ -5,7 +5,8 @@ import java.util.Locale
 
 /** Pure detection shared by native scroll and paged layouts. Offsets refer to the unmodified text. */
 internal object NativeReadingEnhancements {
-	private val scene = Regex("""(?m)^[\t \u00a0\u200b\ufeff]*\*(?:[\t \u00a0\u200b\ufeff]*\*){1,2}[\t \u00a0\u200b\ufeff]*(?=\r?$)""")
+	// Standalone scene markers: at least two symbols, with optional horizontal spacing.
+	private val scene = Regex("""(?m)^[\t \u00a0\u200b\ufeff]*[=*_━-](?:[\t \u00a0\u200b\ufeff]*[=*_━-])+[\t \u00a0\u200b\ufeff]*(?=\r?$)""")
 	private val frontMatter = Regex("""^(?:cover|title page|copyright|table of contents|contents|toc|navigation)(?:\s*\(\d+\))?$""", RegexOption.IGNORE_CASE)
 	private val chapterNumber = Regex("""^(?:chapter|ch)\s+(\d+)(?:\s|$)""")
 	private val nonWord = Regex("""[^\p{L}\p{N}]+""")

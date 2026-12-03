@@ -418,6 +418,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_EPUB_HTML_RENDERER, false)
 		set(value) = prefs.edit { putBoolean(KEY_EPUB_HTML_RENDERER, value) }
 
+	var isEpubHideTableOfContentsEnabled: Boolean
+		get() = prefs.getBoolean(KEY_EPUB_HIDE_TABLE_OF_CONTENTS, false)
+		set(value) = prefs.edit { putBoolean(KEY_EPUB_HIDE_TABLE_OF_CONTENTS, value) }
+
 	var isEpubHideChapterCommentsEnabled: Boolean
 		get() = prefs.getBoolean(KEY_EPUB_HIDE_CHAPTER_COMMENTS, false)
 		set(value) = prefs.edit { putBoolean(KEY_EPUB_HIDE_CHAPTER_COMMENTS, value) }
@@ -1481,6 +1485,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_EPUB_TTS_VOICE = "epub_tts_voice_index"
 		const val KEY_EPUB_TTS_SLOT_VOICES = "epub_tts_slot_voices_"
 		const val KEY_EPUB_TTS_PITCH = "epub_tts_pitch"
+		const val KEY_EPUB_HIDE_TABLE_OF_CONTENTS = "epub_hide_table_of_contents"
 		const val KEY_EPUB_HIDE_CHAPTER_COMMENTS = "epub_hide_chapter_comments"
 		const val KEY_EPUB_HTML_RENDERER = "epub_html_renderer"
 		const val KEY_EPUB_PUBLISHER_STYLE = "epub_publisher_style"

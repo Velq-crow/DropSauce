@@ -495,6 +495,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (chapters.isEmpty()) return
 			val chapter = chapters.indexOfFirst { it.id == state.chapterId }
 				.takeIf { it >= 0 } ?: return
+			// Progress-only state emissions must not snap a live continuous scroller backwards.
+			if (publisherHtmlView?.chapter == chapter && pendingState == null) return
 			withContext(Dispatchers.IO) {
 				if (wantsHtml()) ensureChapterLoaded(chapter) else ensureChaptersLoaded(chapter.preloadRange())
 			}
@@ -1621,6 +1623,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			append("html{background-color:$bg!important;color:$fg!important;color-scheme:" + (if (dark) "dark}" else "light}"))
 			append("body{background-color:$bg!important;color:$fg!important;}")
 			append("::selection{background:$highlight;color:$fg}")
+			// Publisher dimensions must never make artwork wider or taller than the reading viewport.
+			append("body :is(img,svg,video,canvas){max-width:100%!important;max-height:calc(100vh - 32px)!important;height:auto!important;object-fit:contain!important;box-sizing:border-box!important;}")
+			append("body :is(figure,picture){max-width:100%!important;box-sizing:border-box!important;}")
 			if (dark || settings.epubTheme == EPUB_THEME_CUSTOM) {
 				append("body :is(p,div,span,section,article,blockquote,li,td,th,h1,h2,h3,h4,h5,h6,em,strong,a){color:$fg!important;background-color:transparent!important;}")
 				append("body a{text-decoration:underline!important;}")
@@ -1634,7 +1639,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (isPagedMode) {
 				append("html{overflow-x:auto!important;overflow-y:hidden!important;direction:ltr!important;}")
 				append("body{box-sizing:border-box!important;direction:ltr!important;margin:0!important;padding:" + vertical + "px " + margin + "px!important;height:100vh!important;width:100vw!important;max-width:none!important;column-width:calc(100vw - " + (margin * 2) + "px)!important;column-gap:" + (margin * 2) + "px!important;column-fill:auto!important;overflow:visible!important;}")
-				append("body :is(img,svg,table,figure){max-width:100%!important;max-height:calc(100vh - " + (vertical * 2) + "px)!important;break-inside:avoid;}")
+				append("body :is(img,svg,video,canvas){max-width:100%!important;max-height:calc(100vh - " + (vertical * 2 + 16) + "px)!important;break-inside:avoid;}")
+				append("body :is(table,figure){max-width:100%!important;break-inside:avoid;}")
 			} else if (!publisher) {
 				append("body{box-sizing:border-box!important;margin:0!important;padding:" + vertical + "px " + margin + "px!important;}")
 			}

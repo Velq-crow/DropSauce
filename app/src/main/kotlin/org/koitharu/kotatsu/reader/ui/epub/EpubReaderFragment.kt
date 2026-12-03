@@ -1816,11 +1816,11 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val web = publisherHtmlView ?: return
 		val chapter = chapters.getOrNull(web.chapter) ?: return
 		if (htmlNavigationVersion != viewModel.epubNavigationVersion) return
-		if (web.chapterLoadFailed) {
-			// Do not persist an error document as reading progress. The native reader
-			// already has a retryable chapter-error UI; keep the setting for future books.
+		if (web.chapterLoadFailed || web.scrollRestoreFailed) {
+			// Do not persist an error document or an unverified scroll position.
+			// Restore the requested native locator; leave the global HTML setting intact.
 			val locator = if (lastLocator.chapter == web.chapter) lastLocator else Locator(web.chapter, 0)
-			breadcrumb("HtmlReader") { "remote load failed; native fallback ${web.diagnosticPosition()}" }
+			breadcrumb("HtmlReader") { "native fallback loadFailed=${web.chapterLoadFailed} restoreFailed=${web.scrollRestoreFailed} ${web.diagnosticPosition()}" }
 			htmlSourceFailed = true
 			setChapterLoading(false)
 			renderMode(locator)

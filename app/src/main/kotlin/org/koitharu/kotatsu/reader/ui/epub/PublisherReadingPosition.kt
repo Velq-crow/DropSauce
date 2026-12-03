@@ -163,6 +163,82 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    }
    return out;
  }
- return {capture,locate,pages,invalidate,invalidateGeometry};
+ // Resolve meaningful character offsets through the same index used by history.
+ function character(idx,k){
+   if(k<0||k>=idx.text.length)return null;
+   let lo=0,hi=idx.list.length;
+   while(lo<hi){const m=(lo+hi)>>>1;if(idx.list[m].start+idx.list[m].offsets.length<=k)lo=m+1;else hi=m;}
+   const item=idx.list[lo];
+   return item?{node:item.node,offset:item.offsets[k-item.start]}:null;
+ }
+ function textRange(d,start,end,expected){
+   const idx=index(d),a=match(idx,start.anchor,start.quote||''),b=match(idx,end.anchor,end.quote||'');
+   if(a<0||b<a)return null;
+   if(typeof expected==='string'&&idx.text.slice(a,b+1)!==Array.from(expected).filter(c=>!ignored.test(c)).join(''))return null;
+   const first=character(idx,a),last=character(idx,b);
+   if(!first||!last)return null;
+   const r=d.createRange();
+   r.setStart(first.node,first.offset);r.setEnd(last.node,last.offset+1);
+   return r;
+ }
+ function selection(d){
+   const sel=d.defaultView.getSelection();
+   if(!sel||sel.isCollapsed||!sel.rangeCount)return null;
+   const r=sel.getRangeAt(0),idx=index(d);
+   if(!idx.text.length)return null;
+   const text=sel.toString().trim();
+   if(!text||text.length>32768)return null;
+   // Binary-search the indexed text instead of walking the selected DOM subtree.
+   let lo=0,hi=idx.text.length;
+   while(lo<hi){const m=(lo+hi)>>>1,c=character(idx,m);if(r.comparePoint(c.node,c.offset)<0)lo=m+1;else hi=m;}
+   const a=lo;
+   lo=a;hi=idx.text.length;
+   while(lo<hi){const m=(lo+hi)>>>1,c=character(idx,m);if(r.comparePoint(c.node,c.offset+1)>0)hi=m;else lo=m+1;}
+   const b=lo-1;
+   if(a>b||b>=idx.text.length)return null;
+   return {start:anchor(idx,a),end:anchor(idx,b),text};
+ }
+ function point(d,x,y){
+   const r=d.caretRangeFromPoint?.(x,y);
+   if(!r)return null;
+   const idx=index(d),item=idx.byNode.get(r.startContainer);
+   if(!item)return null;
+   const k=Math.min(item.offsets.length-1,lowerBound(item.offsets,r.startOffset));
+   const rect=rectAt(d.createRange(),item,k);
+   if(rect.height<=0||y<rect.top-4||y>rect.bottom+4||x<rect.left-16||x>rect.right+16)return null;
+   return anchor(idx,item.start+k);
+ }
+ function clearSelection(d){d.defaultView.getSelection()?.removeAllRanges();}
+ // CSS Custom Highlight ranges paint without changing text nodes, line breaks,
+ // iframe measurements or the persistent reading-position index.
+ function decorate(d,bookmarks,spoken){
+   const w=d.defaultView,registry=w.CSS?.highlights;
+   if(!registry||typeof w.Highlight!=='function')return false;
+   const paint=(name,items)=>{
+     const group=new w.Highlight();
+     for(const item of items||[]){
+       const r=textRange(d,item.start,item.end,item.text);
+       if(r)group.add(r);
+     }
+     if(group.size)registry.set(name,group);else registry.delete(name);
+   };
+   paint('dropsauce-bookmark',bookmarks);
+   paint('dropsauce-spoken',spoken?[spoken]:[]);
+   return true;
+ }
+ function follow(d,item,x,y,width,height,paged){
+   if(!item)return null;
+   const r=textRange(d,item.start,item.end,item.text);
+   if(!r)return null;
+   const rect=Array.from(r.getClientRects()).find(b=>b.width>0&&b.height>0);
+   if(!rect)return null;
+   if(paged){
+     if(rect.left>=x-1&&rect.left<x+width-1)return null;
+     return {page:Math.max(0,Math.floor((rect.left+d.defaultView.scrollX+1)/width))};
+   }
+   if(rect.top>=y&&rect.bottom<=y+height)return null;
+   return {y:Math.max(0,rect.top+d.defaultView.scrollY-height/3)};
+ }
+ return {capture,locate,pages,invalidate,invalidateGeometry,selection,point,clearSelection,decorate,follow};
 })()
 """

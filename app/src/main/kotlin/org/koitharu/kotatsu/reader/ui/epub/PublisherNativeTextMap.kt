@@ -20,7 +20,7 @@ internal class PublisherNativeTextMap(text: CharSequence) {
 		var count = 0
 		for (i in text.indices) {
 			val c = text[i]
-			if (c.isWhitespace() || c.isSpaceChar() || c in "\u200b\u2060\ufeff\u00ad\ufffc") continue
+			if (c.isWhitespace() || c in "\u200b\u2060\ufeff\u00ad\ufffc") continue
 			positions[count++] = i
 			builder.append(c)
 		}

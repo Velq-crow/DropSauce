@@ -51,6 +51,7 @@ internal class PublisherHtmlView(
 	private var scrollCssWidth = 0.0
 	private var scrollChapterHeight = 0.0
 	private var lastAnchorCapture = 0L
+	private var trailingAnchorQueued = false
 	private var anchorGeneration = 0
 	private fun layoutKey() = "${width}x${height}:${resources.displayMetrics.density}:${css.hashCode()}:$bionic:$rtl"
 	private var snapshotQueued = false
@@ -321,6 +322,15 @@ internal class PublisherHtmlView(
 						capturedPosition = PublisherReadingPosition(false, layoutKey(), coordinate,
 							result.optInt("anchor", old?.anchor ?: -1), result.optDouble("inset", old?.inset ?: 0.0), scrollFraction)
 						capturedChapter = index
+						// A short final scroll may finish inside the anchor throttle window.
+						// Capture once more at rest, not on every animation frame.
+						if (!withAnchor && capturedPosition?.anchor == -1 && !trailingAnchorQueued) {
+							trailingAnchorQueued = true
+							postDelayed({
+								trailingAnchorQueued = false
+								if (!disposed && continuous && capturedPosition?.anchor == -1) queueSnapshot()
+							}, 360L)
+						}
 						restorePosition = null
 						scrollSeekPending = false
 						snapshotRetries = 0

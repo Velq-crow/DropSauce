@@ -29,4 +29,23 @@ class PublisherHtmlResourcesTest {
 			assertEquals(mime, PublisherHtmlResources.resourceMime(path))
 		}
 	}
+
+	@Test
+	fun repairsBareBreaksWithoutChangingPublisherMarkup() {
+		val original = """<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="style.css"/></head><body><p>First<br>Second<br >Third</p><img src="../art/cover.png"/></body></html>"""
+		val expected = original.replace("<br>", "<br/>").replace("<br >", "<br/>")
+		assertEquals(expected, PublisherXhtmlCompatibility.repair(original.toByteArray()).toString(Charsets.UTF_8))
+	}
+
+	@Test
+	fun leavesValidBreaksAndLiteralMarkupIntact() {
+		val original = """<html><body><!-- <br> --><![CDATA[<br>]]><p title="&lt;br&gt;">One<br/>Two<br />Three<br></br></p></body></html>"""
+		assertEquals(original, PublisherXhtmlCompatibility.repair(original.toByteArray()).toString(Charsets.UTF_8))
+	}
+
+	@Test
+	fun leavesDifferentEncodingsIntact() {
+		val original = """<?xml version="1.0" encoding="ISO-8859-1"?><p>One<br>Two</p>"""
+		assertEquals(original, PublisherXhtmlCompatibility.repair(original.toByteArray()).toString(Charsets.UTF_8))
+	}
 }

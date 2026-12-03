@@ -10,7 +10,8 @@ internal data class PublisherTextAnchor(val index: Int, val quote: String = "")
  * Built once per cached chapter; no HTML parsing or scanning on a page turn.
  */
 internal class PublisherNativeTextMap(text: CharSequence) {
-	val length = text.length
+	val sourceText = text.toString()
+	val length = sourceText.length
 	private val offsets: IntArray
 	private val normalized: String
 

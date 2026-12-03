@@ -13,7 +13,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  hostStyle.textContent='html,body{margin:0;padding:0;overflow-x:hidden;overflow-anchor:none;} iframe{display:block;width:100%;border:0;margin:0;padding:0;overflow:hidden;overflow-anchor:none;}';
  doc.head.appendChild(hostStyle);
  let urls=[], titles=[], css='', bionic=false, bg='#fff', active=-1, target=null, lastHeight=0;
- let updating=false, diagnosticRestore=null;
+ let updating=false, diagnosticRestore=null, verifyLayout=false;
  const textPosition=${PUBLISHER_TEXT_POSITION_SCRIPT};
  let starting=true, initialBufferPending=false, bufferScheduled=false;
  // The native loading cover hides the first layout without suppressing WebView drawing.
@@ -210,14 +210,27 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    t.height=f.offsetHeight;
    const root=doc.scrollingElement||doc.documentElement;
    const max=Math.max(0,root.scrollHeight-window.innerHeight);
-   if(wanted>max+2)return false;
+   if(wanted>max+2){t.verified=0;return false;}
    if(Math.abs(window.scrollY-wanted)>2){
+     t.verified=0;
      root.scrollTop=wanted;
      scrollY(wanted);
      return false;
    }
    // Only a verified snapshot may release the initial loading cover.
    if(!verify)return false;
+   // Mixed/remote documents may still reflow after their iframe load event.
+   // Do not release the pending history position until the measured target
+   // survives consecutive snapshots with settled eager resources.
+   if(verifyLayout){
+     const d=f.contentDocument;
+     const unsettled=d.fonts?.status==='loading'||Array.from(d.images||[]).some(img=>img.loading!=='lazy'&&!img.complete);
+     if(unsettled){t.verified=0;return false;}
+     const same=t.verifiedHeight===f.offsetHeight&&Math.abs((t.verifiedCoordinate??-999)-coordinate)<=2;
+     t.verified=same?(t.verified||0)+1:1;
+     t.verifiedHeight=f.offsetHeight;t.verifiedCoordinate=coordinate;
+     if(t.verified<2)return false;
+   }
    diagnosticRestore={chapter:t.index,requestedFraction:t.fraction,requestedAnchor:t.position?.anchor??-1,wanted:coordinate,actual:window.scrollY-top(f),height:f.offsetHeight};
    target=null;
    if(starting){starting=false;initialBufferPending=true;}
@@ -278,7 +291,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    updateTail();
  });
  window.dsReader={
-   init(list,chapterTitles,i,fraction,s,background,bold,saved=null){urls=list;titles=chapterTitles;css=s;bg=background;bionic=bold;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction,saved);},
+   init(list,chapterTitles,i,fraction,s,background,bold,saved=null,stableLayout=false){urls=list;titles=chapterTitles;css=s;bg=background;bionic=bold;verifyLayout=stableLayout;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction,saved);},
    style,seek,snapshot(withAnchor=false,diagnostics=false){
      const p=snapshot(withAnchor);
      if(diagnostics){

@@ -8,21 +8,21 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.text.style.LineBackgroundSpan
-import android.text.style.LineHeightSpan
 import android.text.style.ReplacementSpan
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
- * Reserve space on the first real line for a display-only heading.
- * The same spans are used by pagination and by TextView, so the chapter's
- * actual text, search offsets and selection/bookmark offsets never change.
+ * A chapter title is a separate display layout, not a paragraph metric span.
+ * Android may reuse FontMetricsInt across wrapped lines; altering ascent in a
+ * LineHeightSpan for the first character can therefore expand the whole paragraph.
+ * The caller reserves this height once, outside the body text layout.
  */
-internal class NativeChapterHeadingSpan(
+internal class NativeChapterHeading(
 	title: String,
 	bodyPaint: TextPaint,
 	width: Int,
-) : LineHeightSpan, LineBackgroundSpan {
+) {
 	private val headingPaint = TextPaint(bodyPaint).apply {
 		textSize *= 1.25f
 		typeface = Typeface.create(typeface, Typeface.BOLD)
@@ -35,21 +35,13 @@ internal class NativeChapterHeadingSpan(
 		.build()
 	private val above = ceil(bodyPaint.textSize * 1.1f).toInt()
 	private val below = ceil(bodyPaint.textSize * 1.8f).toInt()
-	private val reserved = above + heading.height + below
+	val height = above + heading.height + below
 
-	override fun chooseHeight(text: CharSequence, start: Int, end: Int, spanstartv: Int, v: Int, fm: Paint.FontMetricsInt) {
-		if (start != 0) return
-		fm.ascent -= reserved
-		fm.top -= reserved
-	}
-
-	override fun drawBackground(canvas: Canvas, paint: Paint, left: Int, right: Int, top: Int, baseline: Int,
-		bottom: Int, text: CharSequence, start: Int, end: Int, lineNumber: Int) {
-		if (start != 0) return
-		headingPaint.color = paint.color
+	fun draw(canvas: Canvas, color: Int, left: Int, top: Int, width: Int) {
+		headingPaint.color = color
 		val saved = canvas.save()
 		try {
-			canvas.translate(left + (right - left - heading.width) / 2f, (top + above).toFloat())
+			canvas.translate(left + (width - heading.width) / 2f, (top + above).toFloat())
 			heading.draw(canvas)
 		} finally {
 			canvas.restoreToCount(saved)

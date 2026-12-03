@@ -9,6 +9,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.text.style.LineBackgroundSpan
 import android.text.style.ReplacementSpan
+import androidx.core.graphics.withTranslation
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -39,12 +40,8 @@ internal class NativeChapterHeading(
 
 	fun draw(canvas: Canvas, color: Int, left: Int, top: Int, width: Int) {
 		headingPaint.color = color
-		val saved = canvas.save()
-		try {
-			canvas.translate(left + (width - heading.width) / 2f, (top + above).toFloat())
-			heading.draw(canvas)
-		} finally {
-			canvas.restoreToCount(saved)
+		canvas.withTranslation(left + (width - heading.width) / 2f, (top + above).toFloat()) {
+			heading.draw(this)
 		}
 	}
 }
@@ -60,9 +57,11 @@ internal class NativeSceneMarkerSpan : ReplacementSpan() {
 
 /** Match the HTML scene break: inset, lower contrast, independent of chapter boundaries. */
 internal class NativeSceneLineSpan(private val density: Float) : LineBackgroundSpan {
+	private val linePaint = Paint()
 	override fun drawBackground(canvas: Canvas, paint: Paint, left: Int, right: Int, top: Int, baseline: Int,
 		bottom: Int, text: CharSequence, start: Int, end: Int, lineNumber: Int) {
-		val linePaint = Paint(paint).apply {
+		linePaint.apply {
+			set(paint)
 			alpha = (paint.alpha * .7f).roundToInt()
 			strokeWidth = density
 			style = Paint.Style.STROKE

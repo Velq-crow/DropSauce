@@ -14,4 +14,5 @@
     <string name="epub_book_chapter_title_summary" translatable="false">Add missing chapter headings in either reader. Saved for this novel.</string>
     <string name="epub_book_scene_break" translatable="false">Format scene breaks as lines</string>
     <string name="epub_book_scene_break_summary" translatable="false">Display standalone ** or *** as inset dividers. Saved for this novel.</string>
+    <string name="epub_html_selection_unavailable">Unable to match this selection to the book text.</string>
 </resources>

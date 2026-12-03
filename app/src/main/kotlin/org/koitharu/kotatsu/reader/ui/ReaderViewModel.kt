@@ -584,6 +584,7 @@ class ReaderViewModel @Inject constructor(
                         val manga = details.toManga()
                         // obtain state
                         val initializingState = readingState.value == null
+                        val fastHtmlOpen = manga.isEpub && settings.isEpubHtmlRendererEnabled
                         if (initializingState) {
                             isChapterEmpty = false // only the latest attempt's outcome counts
                             val newState = getStateFromIntent(manga, details.isLoaded)?.inPdfChapter(details)
@@ -619,7 +620,11 @@ class ReaderViewModel @Inject constructor(
                         if ((initializingState || !manga.isEpub) && !isIncognitoMode.firstNotNull() && !isPeekMode.value) {
                             readingState.value?.let {
                                 val percent = computePercent(it)
-                                historyUpdateUseCase(manga, it, percent)
+                                // HTML5 must not wait for a full history/feed rewrite or tracker work
+                                // before the first document can load. Queue the save in the existing
+                                // per-book commit order, preserving incognito and resume semantics.
+                                if (fastHtmlOpen) historyUpdateUseCase.invokeAsync(manga, it, percent)
+                                else historyUpdateUseCase(manga, it, percent)
                                 savedChapterId = it.chapterId
                             }
                         }
@@ -966,7 +971,11 @@ class ReaderViewModel @Inject constructor(
         val requestedBranch: String? = savedStateHandle[ReaderIntent.EXTRA_BRANCH]
         // A quick close/reopen must not read history ahead of the previous
         // reader's final save. The process-scope queue contains DB writes only.
+        val historyWaitStart = android.os.SystemClock.elapsedRealtime()
         historyUpdateUseCase.awaitPendingSave(manga.id)
+        if (manga.isEpub && settings.isEpubHtmlRendererEnabled) {
+            android.util.Log.d("HtmlReaderStartup", "history commit wait: ${android.os.SystemClock.elapsedRealtime() - historyWaitStart} ms")
+        }
         // continue reading
         val history = historyRepository.getOne(manga)
         if (history != null) {

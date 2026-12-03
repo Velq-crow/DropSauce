@@ -15,6 +15,8 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  let urls=[], titles=[], css='', bionic=false, bg='#fff', active=-1, target=null, lastHeight=0;
  let updating=false;
  const textPosition=${PUBLISHER_TEXT_POSITION_SCRIPT};
+ let starting=true;
+ body.style.visibility='hidden';
  function updateTail(){
    const last=body.lastElementChild;
    body.style.paddingBottom=last?Math.max(0,window.innerHeight-last.offsetHeight)+'px':'0px';
@@ -76,6 +78,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
          if(changed){out.append(d.createTextNode(t.slice(last)));n.replaceWith(out);}
        }
      }
+     textPosition.invalidate(d);
    }catch(e){}
  }
  function measure(f){
@@ -188,21 +191,22 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    if(saved){
      if(saved.exact&&Number.isFinite(saved.coordinate))coordinate=saved.coordinate;
      else if(saved.anchor>=0){
-       try{const point=textPosition.locate(f.contentDocument,saved.anchor);if(point)coordinate=point.y-(saved.inset||0);}catch(e){}
+       try{const point=textPosition.locate(f.contentDocument,saved.anchor,saved.quote||'');if(point)coordinate=point.y-(saved.inset||0);}catch(e){}
      }
    }
    scrollY(top(f)+Math.max(0,Math.min(i===urls.length-1?h:h-1,coordinate)));
    windowFor(i);
+   if(starting){starting=false;body.style.visibility='visible';}
  }
  function style(s,background,bold){
    const p=position(true);
    css=s;bg=background;bionic=bold;
    body.style.background=bg;doc.documentElement.style.background=bg;
    frames.forEach(f=>{f.style.background=bg;apply(f);measure(f);});
-   if(p.ready&&!target)seek(p.chapter,p.fraction,{anchor:p.anchor,inset:p.inset});
+   if(p.ready&&!target)seek(p.chapter,p.fraction,{anchor:p.anchor,inset:p.inset,quote:p.quote});
  }
  function snapshot(withAnchor=false){
-   if(target)return {chapter:target.index,fraction:target.fraction,ready:false};
+   if(target||starting)return {chapter:target?target.index:active,fraction:target?target.fraction:0,ready:false};
    const p=position();
    if(p.chapter>=0&&p.chapter!==active){active=p.chapter;windowFor(active);}
    // A run of very short chapters may fit within one viewport. Extend the

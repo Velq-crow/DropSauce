@@ -4,12 +4,6 @@
 	xmlns:app="http://schemas.android.com/apk/res-auto">
 
 	<item
-		android:id="@+id/action_epub_publisher_html"
-		android:title="@string/epub_html_reader"
-		android:visible="false"
-		app:showAsAction="never" />
-
-	<item
 		android:id="@+id/action_epub_search"
 		android:icon="@drawable/ic_search"
 		android:title="@string/search_text"

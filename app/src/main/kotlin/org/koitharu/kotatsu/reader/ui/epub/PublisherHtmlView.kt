@@ -26,6 +26,7 @@ internal class PublisherHtmlView(
 	var chapter: Int = -1
 		private set
 	private var ready = false
+	private var documentReady = false
 	private var disposed = false
 	private var pending = 0.0
 	private var revision = 0
@@ -64,13 +65,15 @@ internal class PublisherHtmlView(
 					chapter = target
 					pending = 0.0
 					ready = false
+					documentReady = false
 					revision++
 				}
 				return false
 			}
 
 			override fun onPageFinished(view: WebView, url: String) {
-				if (disposed || positions[key(Uri.parse(url))] != chapter) return
+				if (disposed || positions[key(Uri.parse(url))] != chapter || documentReady) return
+				documentReady = true
 				applyStyle(pending)
 			}
 		}
@@ -101,6 +104,7 @@ internal class PublisherHtmlView(
 		}
 		revision++
 		ready = false
+		documentReady = false
 		chapter = index
 		pending = target
 		loadUrl(urls[index].toString())
@@ -116,7 +120,7 @@ internal class PublisherHtmlView(
 		bionic = boldPrefixes
 		isHorizontalScrollBarEnabled = !paged
 		isVerticalScrollBarEnabled = !paged
-		if (changed && ready) applyStyle(old)
+		if (changed && documentReady) applyStyle(old)
 	}
 
 	private fun applyStyle(position: Double) {
@@ -199,7 +203,13 @@ internal class PublisherHtmlView(
 	}
 
 	fun scrollPixels(delta: Int): Boolean {
-		if (!ready || paged || delta == 0 || !canScrollVertically(if (delta > 0) 1 else -1)) return false
+		if (!ready || paged || delta == 0) return false
+		if (!canScrollVertically(if (delta > 0) 1 else -1)) {
+			val target = chapter + if (delta > 0) 1 else -1
+			if (target !in urls.indices) return false
+			open(target, if (delta > 0) 0.0 else 1.0)
+			return true
+		}
 		scrollBy(0, delta)
 		return true
 	}

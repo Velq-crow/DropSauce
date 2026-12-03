@@ -1830,30 +1830,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val bookId = viewModel.getMangaOrNull()?.id
 		val showChapterTitles = bookId?.let(settings::isEpubChapterTitleEnabled) == true
 		val formatSceneBreaks = bookId?.let(settings::isEpubSceneBreakEnabled) == true
-		val family = settings.epubFontFamily.substringBefore(',').trim().trim('\'', '"')
-		val font = when (family) {
+		val font = when (settings.epubFontFamily) {
 			EPUB_FONT_CUSTOM -> "DropSauceCustom, serif"
-			"serif", "sans-serif", "monospace", "cursive", "fantasy" -> family
-			else -> if (family.matches(Regex("[A-Za-z0-9 _-]+"))) {
-				val fallback = when {
-					family.contains("mono", ignoreCase = true) -> "monospace"
-					family.startsWith("serif", ignoreCase = true) -> "serif"
-					else -> "sans-serif"
-				}
-				"\"$family\", $fallback"
-			} else "sans-serif"
+			"sans-serif" -> "sans-serif"
+			"monospace" -> "monospace"
+			else -> "serif"
 		}
-		// TextView multiplies the font's natural baseline spacing, not its em size.
-		// Match that ratio in CSS, keeping WebView's system text scaling intact.
-		val fontSize = 16f * effectiveFontSize / 100f
-		val lineHeight = if (!publisher) {
-			val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
-				textSize = fontSize * resources.displayMetrics.density
-				typeface = readerTypeface
-			}
-			paint.fontSpacing / paint.textSize * effectiveLineHeight / 100f
-		} else 1f
-		val paragraphSpacing = effectiveParagraphSpacing
 		val align = when (effectiveTextAlign) {
 			"justify", "center", "right", "left", "start", "end" -> effectiveTextAlign
 			else -> "start"
@@ -1872,13 +1854,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}
 			if (!publisher) {
 				append("@font-face{font-family:DropSauceCustom;src:url('/" + PublisherHtmlResources.CUSTOM_FONT_PATH + "?v=" + settings.epubCustomFontRevision + "')}")
-				append("body{font-family:$font!important;font-size:${fontSize}px!important;line-height:$lineHeight!important;}")
-				// Like native reader's removal of size/typeface spans, normalise text
-				// without flattening the book's images, SVG, tables or structure.
-				append("body :is(p,div,span,li,blockquote,td,th,h1,h2,h3,h4,h5,h6,font,pre,code){font-family:$font!important;font-size:${fontSize}px!important;line-height:$lineHeight!important;}")
-				// FROM_HTML_MODE_LEGACY separates paragraphs by a blank text line.
-				append("body p{margin-block-start:0!important;margin-block-end:max(0px,calc(${lineHeight}em + ${paragraphSpacing}px))!important;text-align:$align!important;text-indent:0!important;}")
-				append("body > p:last-child{margin-block-end:0!important;}")
+				append("body{font-family:$font!important;font-size:" + (16f * settings.epubFontSize / 100f) + "px!important;line-height:" + (settings.epubLineHeight / 100f) + "!important;}")
+				append("body :is(p,div,span,li,blockquote,td,th){font-family:$font!important;line-height:" + (settings.epubLineHeight / 100f) + "!important;}")
+				append("body p{font-size:1em!important;text-align:$align!important;margin-block-end:" + settings.epubParagraphSpacing.coerceAtLeast(-16) + "px!important;}")
 			}
 			if (isPagedMode) {
 				// Use a compact, symmetric margin scale in HTML pagination. The WebView
@@ -1891,8 +1869,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(var(--dropsauce-page-width,100vw) - 8px))!important;max-height:calc(var(--dropsauce-page-height,100vh) - " + (pageVertical * 2 + 8) + "px)!important;break-inside:avoid;}")
 				append("body :is(table,figure){max-width:100%!important;break-inside:avoid;}")
 			} else if (!publisher) {
-				// The native scrolling chapter TextView uses 20dp top / 36dp bottom.
-				append("body{box-sizing:border-box!important;margin:0!important;padding:20px ${margin}px 36px!important;}")
+				append("body{box-sizing:border-box!important;margin:0!important;padding:" + vertical + "px " + margin + "px!important;}")
 			}
 			if (isRtlPagedMode) append("body :is(p,li,blockquote,h1,h2,h3,h4,h5,h6){direction:rtl;}")
 			if (!isPagedMode && settings.isEpubChapterDividerEnabled) append("body{border-bottom:1px solid $fg;}")

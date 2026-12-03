@@ -1,8 +1,13 @@
 package org.koitharu.kotatsu.reader.ui.epub
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.net.Uri
 import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.animation.DecelerateInterpolator
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -22,6 +27,7 @@ internal class PublisherHtmlView(
 	customFont: File,
 	private val onProgress: () -> Unit,
 	hiddenChapterIndices: Set<Int> = emptySet(),
+	private val animatePages: () -> Boolean = { true },
 ) : WebView(context) {
 	private val epubResources = PublisherHtmlResources(chapters.map { it.archive }.distinct(), customFont)
 	private val originalChapterCount = chapters.size
@@ -61,6 +67,12 @@ internal class PublisherHtmlView(
 	private var startFraction = 0.0
 	private var swipe = false
 	private var multiTouch = false
+	private var settledPage = 0
+	private var gesturePage = 0
+	private var pageAnimation: ValueAnimator? = null
+	private var pageTouchActive = false
+	private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+	private var pageResizeGeneration = 0
 
 	init {
 		setTag(R.id.tag_epub_selectable_text, true)
@@ -118,12 +130,13 @@ internal class PublisherHtmlView(
 	}
 	val fraction: Double get() = if (continuous) scrollFraction else if (!ready) pending else {
 		val max = maxScroll()
-		if (max == 0) 0.0 else ((if (paged) scrollX else scrollY).toDouble() / max).coerceIn(0.0, 1.0)
+		if (paged) PublisherPageGeometry.fraction(settledPage, pageCount)
+		else if (max == 0) 0.0 else (scrollY.toDouble() / max).coerceIn(0.0, 1.0)
 	}
 	val pageCount: Int get() = if (paged && ready && width > 0) {
-		((maxScroll().toDouble() / width).roundToInt() + 1).coerceAtLeast(1)
+		PublisherPageGeometry.count(maxScroll(), width)
 	} else 0
-	val pageIndex: Int get() = if (pageCount > 0) (fraction * (pageCount - 1)).roundToInt() else 0
+	val pageIndex: Int get() = if (pageCount > 0) settledPage.coerceIn(0, pageCount - 1) else 0
 
 	fun open(index: Int, position: Double) {
 		if (index < 0 || index > (originalChapterCount - 1)) return
@@ -142,6 +155,7 @@ internal class PublisherHtmlView(
 			if (ready) seek(target) else pending = target
 			return
 		}
+		cancelPageAnimation()
 		revision++
 		ready = false
 		documentReady = false
@@ -157,6 +171,7 @@ internal class PublisherHtmlView(
 		setBackgroundColor(background)
 		scrollBackground = background
 		val changed = css != style || paged != paginated || rtl != rightToLeft || bionic != boldPrefixes
+		if (changed) cancelPageAnimation()
 		css = style
 		paged = paginated
 		rtl = rightToLeft
@@ -277,11 +292,13 @@ internal class PublisherHtmlView(
 	}
 
 	private fun applyStyle(position: Double) {
+		cancelPageAnimation()
 		ready = false
 		pending = position
 		val ticket = ++revision
 		val styleText = JSONObject.quote(css)
 		val titleText = JSONObject.quote(chapterTitles.getOrNull(visibleChapter).orEmpty())
+		val pageEndScript = PUBLISHER_PAGE_END_SCRIPT
 		val script = """
 			(function(){
 				const ns='http://www.w3.org/1999/xhtml';
@@ -296,7 +313,7 @@ internal class PublisherHtmlView(
 				const existing=body.querySelectorAll('b[data-dropsauce-bionic]');
 				if(!$bionic){
 					existing.forEach(e=>e.replaceWith(document.createTextNode(e.textContent)));
-					body.normalize();
+					if(existing.length)body.normalize();
 				}else if(existing.length===0){
 					const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);
 					const nodes=[];
@@ -319,43 +336,108 @@ internal class PublisherHtmlView(
 						if(changed){f.append(document.createTextNode(t.slice(last)));n.replaceWith(f);}
 					}
 				}
+				$pageEndScript($paged);
 			})()
 		""".trimIndent()
 		evaluateJavascript(script) {
 			if (disposed || revision != ticket) return@evaluateJavascript
-			postDelayed({
-				if (!disposed && revision == ticket) {
-					ready = true
-					seek(pending)
-					onProgress()
-				}
-			}, 100L)
+			if (!paged) {
+				postDelayed({
+					if (!disposed && revision == ticket) {
+						ready = true
+						seek(pending)
+						onProgress()
+					}
+				}, 100L)
+				return@evaluateJavascript
+			}
+			// Wait for Chromium's new layout to reach the compositor before
+			// querying the horizontal range. No fixed delay on ordinary page turns.
+			var completed = false
+			fun finish() {
+				if (completed || disposed || revision != ticket) return
+				completed = true
+				ready = true
+				seek(pending)
+			}
+			postVisualStateCallback(ticket.toLong(), object : VisualStateCallback() {
+				override fun onComplete(requestId: Long) = finish()
+			})
+			// Some WebViews defer visual callbacks until another invalidation.
+			postDelayed({ finish() }, 160L)
+			invalidate()
 		}
 	}
 
-	fun seek(position: Double) {
+	private fun pageOffset(page: Int): Int =
+		PublisherPageGeometry.offset(page, pageCount, maxScroll())
+
+	private fun cancelPageAnimation() {
+		val previous = pageAnimation
+		pageAnimation = null
+		previous?.cancel()
+	}
+
+	private fun settlePage(index: Int, animate: Boolean) {
+		if (!ready || !paged || disposed) return
+		val count = pageCount.coerceAtLeast(1)
+		val targetPage = index.coerceIn(0, count - 1)
+		val target = pageOffset(targetPage)
+		cancelPageAnimation()
+		settledPage = targetPage
+		pending = PublisherPageGeometry.fraction(targetPage, count)
+		if (!animate || !animatePages() || scrollX == target) {
+			scrollTo(target, 0)
+			onProgress()
+			return
+		}
+		val animator = ValueAnimator.ofInt(scrollX, target).apply {
+			duration = (100L + 110L * abs(target - scrollX) / width.coerceAtLeast(1)).coerceIn(100L, 210L)
+			interpolator = DecelerateInterpolator()
+			addUpdateListener { animation -> scrollTo(animation.animatedValue as Int, 0) }
+			addListener(object : AnimatorListenerAdapter() {
+				override fun onAnimationEnd(animation: Animator) {
+					if (pageAnimation !== animation || disposed) return
+					pageAnimation = null
+					scrollTo(target, 0)
+					onProgress()
+				}
+			})
+		}
+		pageAnimation = animator
+		animator.start()
+	}
+
+	fun seek(position: Double, animate: Boolean = false) {
 		pending = position.coerceIn(0.0, 1.0)
 		if (continuous) { if (visibleChapter >= 0) openContinuous(visibleChapter, pending); return }
 		if (!ready || disposed) return
-		val max = maxScroll()
-		val raw = (max * pending).roundToInt()
-		val target = if (paged && width > 0 && pending < 1.0) {
-			((raw.toDouble() / width).roundToInt() * width).coerceAtMost(max)
-		} else raw
-		if (paged) scrollTo(target, 0) else scrollTo(0, target)
+		if (paged) {
+			settlePage(PublisherPageGeometry.index(pending, pageCount), animate)
+			return
+		}
+		scrollTo(0, (maxScroll() * pending).roundToInt())
 		onProgress()
 	}
 
 	fun step(delta: Int) {
 		if (!ready || delta == 0) return
 		if (continuous) { scrollBy(0, (height * 0.9 * delta).roundToInt()); return }
-		val current = if (paged) scrollX else scrollY
+		if (paged) {
+			val target = pageIndex + delta
+			when {
+				target >= pageCount && visibleChapter < urls.lastIndex -> openVisible(visibleChapter + 1, 0.0)
+				target < 0 && visibleChapter > 0 -> openVisible(visibleChapter - 1, 1.0)
+				else -> settlePage(target, true)
+			}
+			return
+		}
+		val current = scrollY
 		val max = maxScroll()
-		val step = (extent() * if (paged) 1.0 else 0.9).roundToInt().coerceAtLeast(1)
+		val step = (height * 0.9).roundToInt().coerceAtLeast(1)
 		when {
 			delta > 0 && current >= max - 2 -> openVisible(visibleChapter + 1, 0.0)
 			delta < 0 && current <= 2 -> openVisible(visibleChapter - 1, 1.0)
-			paged -> seek((current.toDouble() + step * delta) / max.coerceAtLeast(1))
 			else -> scrollTo(0, (current + step * delta).coerceIn(0, max))
 		}
 	}
@@ -379,7 +461,18 @@ internal class PublisherHtmlView(
 
 	override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
 		super.onScrollChanged(l, t, oldl, oldt)
-		if (continuous) { snapshotRetries = 0; queueSnapshot() } else if (ready && !disposed) onProgress()
+		if (continuous) { snapshotRetries = 0; queueSnapshot() }
+		else if (ready && !disposed && !paged) onProgress()
+	}
+
+	override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+		val position = if (paged && ready) pending else fraction
+		super.onSizeChanged(w, h, oldw, oldh)
+		if (!paged || !documentReady || disposed || w <= 0 || h <= 0 || (w == oldw && h == oldh)) return
+		val generation = ++pageResizeGeneration
+		postDelayed({
+			if (!disposed && paged && documentReady && pageResizeGeneration == generation) applyStyle(position)
+		}, 80L)
 	}
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -387,26 +480,45 @@ internal class PublisherHtmlView(
 			MotionEvent.ACTION_DOWN -> {
 				downX = event.x; downY = event.y
 				startFraction = fraction; swipe = false; multiTouch = false
+				pageTouchActive = paged && ready
+				if (pageTouchActive) {
+					cancelPageAnimation()
+					gesturePage = pageIndex
+					scrollTo(pageOffset(gesturePage), 0)
+				}
 			}
 			MotionEvent.ACTION_POINTER_DOWN -> multiTouch = true
 			MotionEvent.ACTION_MOVE -> {
 				val dx = event.x - downX
 				val dy = event.y - downY
-				if (ready && paged && !multiTouch && !swipe &&
-					abs(dx) > 24 * resources.displayMetrics.density && abs(dx) > abs(dy) * 1.5f) {
+				if (pageTouchActive && ready && paged && !multiTouch && !swipe &&
+					abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.3f) {
 					val cancel = MotionEvent.obtain(event)
 					cancel.action = MotionEvent.ACTION_CANCEL
 					super.onTouchEvent(cancel)
 					cancel.recycle()
 					swipe = true
+					parent?.requestDisallowInterceptTouchEvent(true)
 				}
-				if (swipe) return true
+				if (swipe) {
+					if (animatePages()) {
+						val shift = if (rtl) dx else -dx
+						val lower = pageOffset(gesturePage - 1)
+						val upper = pageOffset(gesturePage + 1)
+						scrollTo((pageOffset(gesturePage) + shift.roundToInt()).coerceIn(lower, upper), 0)
+					}
+					return true
+				}
 			}
 			MotionEvent.ACTION_UP -> {
+				pageTouchActive = false
 				if (swipe) {
 					swipe = false
-					val forward = event.x < downX
-					step(if (forward != rtl) 1 else -1)
+					val dx = event.x - downX
+					val elapsed = event.eventTime - event.downTime
+					val commit = abs(dx) >= width * .12f || (elapsed < 250L && abs(dx) >= touchSlop * 2)
+					if (!multiTouch && commit) step(if ((dx < 0) != rtl) 1 else -1)
+					else settlePage(gesturePage, true)
 					return true
 				}
 				val result = super.onTouchEvent(event)
@@ -419,13 +531,21 @@ internal class PublisherHtmlView(
 				}
 				return result
 			}
-			MotionEvent.ACTION_CANCEL -> swipe = false
+			MotionEvent.ACTION_CANCEL -> {
+				pageTouchActive = false
+				if (swipe) {
+					swipe = false
+					settlePage(gesturePage, true)
+					return true
+				}
+			}
 		}
 		return super.onTouchEvent(event)
 	}
 
 	fun dispose() {
 		disposed = true
+		cancelPageAnimation()
 		ready = false
 		revision++
 		stopLoading()

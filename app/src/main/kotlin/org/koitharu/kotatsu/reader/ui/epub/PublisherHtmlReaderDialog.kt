@@ -41,6 +41,12 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 		val entryName = safeEntry(uri.path) ?: return error(404, "Not Found")
 		return synchronized(lock) {
 			if (closed) return@synchronized error(404, "Not Found")
+			if (entryName == SCROLL_DOCUMENT_PATH) {
+				val html = "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head><body></body></html>"
+				return@synchronized WebResourceResponse("text/html", "UTF-8", 200, "OK",
+					headers + ("Content-Security-Policy" to "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'"),
+					ByteArrayInputStream(html.toByteArray(Charsets.UTF_8)))
+			}
 			if (entryName == CUSTOM_FONT_PATH) {
 				val font = customFont?.takeIf { it.isFile && it.length() in 1..MAX_RESOURCE_BYTES }
 				return@synchronized runCatching {
@@ -73,6 +79,7 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 	)
 
 	companion object {
+		internal const val SCROLL_DOCUMENT_PATH = "__dropsauce_reader_internal__/scroll.html"
 		internal const val CUSTOM_FONT_PATH = "__dropsauce_reader_internal__/custom-font.ttf"
 		private const val MAX_RESOURCE_BYTES = 64L * 1024 * 1024
 		private fun host(index: Int) = "epub-" + index + ".invalid"

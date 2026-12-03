@@ -53,32 +53,9 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    try{
      const d=f.contentDocument,b=d.body;
      if(!b)return;
-     ${PUBLISHER_COMMENT_FOOTER_SCRIPT}(b);
-     ${PUBLISHER_READING_ENHANCEMENTS_SCRIPT}(b,titles[Number(f.dataset.chapter)]);
-     let st=d.getElementById('__dropsauce_style');
-     if(!st){st=d.createElementNS('http://www.w3.org/1999/xhtml','style');st.id='__dropsauce_style';(d.head||d.documentElement).appendChild(st);}
      const cap=Math.max(120,window.innerHeight-32);
-     st.textContent=css+' html,body{height:auto!important;min-height:0!important;max-width:100%!important;overflow:hidden!important;box-sizing:border-box!important;} body{display:flow-root;} body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:'+cap+'px!important;height:auto!important;object-fit:contain!important;box-sizing:border-box!important;}';
-     const existing=b.querySelectorAll('b[data-dropsauce-bionic]');
-     if(!bionic){existing.forEach(e=>e.replaceWith(d.createTextNode(e.textContent)));if(existing.length)b.normalize();}
-     else if(!existing.length){
-       const walker=d.createTreeWalker(b,NodeFilter.SHOW_TEXT),nodes=[];
-       while(walker.nextNode()){const n=walker.currentNode,p=n.parentElement;if(p&&!p.closest('svg,math,script,style,pre,code,ruby,rt,textarea,button,[data-dropsauce-chapter-heading],[data-dropsauce-scene-break]'))nodes.push(n);}
-       for(const n of nodes){
-         const re=/[A-Za-z]+/g,t=n.nodeValue,out=d.createDocumentFragment();
-         let m,last=0,changed=false;
-         while((m=re.exec(t))){
-           const w=m[0],bounds=[0,4,12,17,24,29,35,42,48],i=bounds.findIndex(v=>w.length<=v);
-           const k=Math.max(0,Math.min(w.length,w.length-(i<0?bounds.length:i)));
-           if(!k)continue;
-           out.append(d.createTextNode(t.slice(last,m.index)));
-           const bold=d.createElementNS('http://www.w3.org/1999/xhtml','b');bold.setAttribute('data-dropsauce-bionic','');bold.textContent=w.slice(0,k);
-           out.append(bold,d.createTextNode(w.slice(k)));last=m.index+w.length;changed=true;
-         }
-         if(changed){out.append(d.createTextNode(t.slice(last)));n.replaceWith(out);}
-       }
-     }
-     textPosition.invalidate(d);
+     const frameCss=css+' html,body{height:auto!important;min-height:0!important;max-width:100%!important;overflow:hidden!important;box-sizing:border-box!important;} body{display:flow-root;} body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:'+cap+'px!important;height:auto!important;object-fit:contain!important;box-sizing:border-box!important;}';
+     if(${PUBLISHER_PREPARE_DOCUMENT_SCRIPT}(d,titles[Number(f.dataset.chapter)],frameCss,bionic))textPosition.invalidate(d);
    }catch(e){}
  }
  function measure(f){

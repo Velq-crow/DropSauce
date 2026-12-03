@@ -9,6 +9,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import org.json.JSONObject
+import org.json.JSONArray
+import org.koitharu.kotatsu.R
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -23,6 +25,17 @@ internal class PublisherHtmlView(
 	private val epubResources = PublisherHtmlResources(chapters.map { it.archive }.distinct(), customFont)
 	private val urls = chapters.map { epubResources.urlFor(it.archive, it.entry) }
 	private val positions = urls.mapIndexed { index, uri -> key(uri) to index }.toMap()
+	private val scrollUrl = chapters.firstOrNull()?.let { epubResources.urlFor(it.archive, PublisherHtmlResources.SCROLL_DOCUMENT_PATH) }
+	private val singleArchive = chapters.map { it.archive }.distinct().size == 1
+	private val scrollUrls = JSONArray(urls.map { it.toString() }).toString()
+	private var scrollHostLoaded = false
+	private var scrollHostOpening = false
+	private var scrollFraction = 0.0
+	private var snapshotQueued = false
+	private var snapshotInFlight = false
+	private var snapshotAgain = false
+	private var scrollSeekPending = false
+	private val continuous get() = !paged && singleArchive && scrollUrl != null
 	var chapter: Int = -1
 		private set
 	private var ready = false
@@ -41,6 +54,7 @@ internal class PublisherHtmlView(
 	private var multiTouch = false
 
 	init {
+		setTag(R.id.tag_epub_selectable_text, true)
 		settings.apply {
 			// Only app-generated evaluateJavascript calls run; the resource provider's CSP
 			// forbids all book scripts, frames, forms and network connections. No JS bridge.
@@ -59,7 +73,9 @@ internal class PublisherHtmlView(
 				epubResources.response(request.url, request.method)
 
 			override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-				if (!request.isForMainFrame || !epubResources.isLocal(request.url)) return true
+				if (!epubResources.isLocal(request.url)) return true
+				if (continuous) return request.isForMainFrame || positions[key(request.url)] == null
+				if (!request.isForMainFrame) return true
 				val target = positions[key(request.url)] ?: return true
 				if (target != chapter) {
 					chapter = target
@@ -72,7 +88,12 @@ internal class PublisherHtmlView(
 			}
 
 			override fun onPageFinished(view: WebView, url: String) {
-				if (disposed || positions[key(Uri.parse(url))] != chapter || documentReady) return
+				if (disposed) return
+				if (continuous) {
+					if (key(Uri.parse(url)) == scrollUrl?.let(::key) && !scrollHostLoaded) initializeScrollHost()
+					return
+				}
+				if (positions[key(Uri.parse(url))] != chapter || documentReady) return
 				documentReady = true
 				applyStyle(pending)
 			}
@@ -86,7 +107,7 @@ internal class PublisherHtmlView(
 	} else {
 		(computeVerticalScrollRange() - height).coerceAtLeast(0)
 	}
-	val fraction: Double get() = if (!ready) pending else {
+	val fraction: Double get() = if (continuous) scrollFraction else if (!ready) pending else {
 		val max = maxScroll()
 		if (max == 0) 0.0 else ((if (paged) scrollX else scrollY).toDouble() / max).coerceIn(0.0, 1.0)
 	}
@@ -98,6 +119,10 @@ internal class PublisherHtmlView(
 	fun open(index: Int, position: Double) {
 		if (disposed || index !in urls.indices) return
 		val target = position.coerceIn(0.0, 1.0)
+		if (continuous) {
+			openContinuous(index, target)
+			return
+		}
 		if (chapter == index) {
 			if (ready) seek(target) else pending = target
 			return
@@ -112,7 +137,10 @@ internal class PublisherHtmlView(
 
 	fun configure(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean) {
 		val old = fraction
+		val oldContinuous = continuous
+		val oldChapter = chapter
 		setBackgroundColor(background)
+		scrollBackground = background
 		val changed = css != style || paged != paginated || rtl != rightToLeft || bionic != boldPrefixes
 		css = style
 		paged = paginated
@@ -120,7 +148,86 @@ internal class PublisherHtmlView(
 		bionic = boldPrefixes
 		isHorizontalScrollBarEnabled = !paged
 		isVerticalScrollBarEnabled = !paged
-		if (changed && documentReady) applyStyle(old)
+		if (oldChapter >= 0 && oldContinuous != continuous) {
+			revision++
+			ready = false
+			documentReady = false
+			scrollHostLoaded = false
+			scrollHostOpening = false
+			chapter = -1
+			open(oldChapter, old)
+		} else if (changed && continuous && scrollHostLoaded) {
+			val color = colorCss(background)
+			evaluateJavascript("window.dsReader?.style(" + JSONObject.quote(css) + "," + JSONObject.quote(color) + "," + bionic + ")") { queueSnapshot() }
+		} else if (changed && documentReady) applyStyle(old)
+	}
+
+	private fun colorCss(color: Int) = "#%06X".format(color and 0xFFFFFF)
+	private var scrollBackground = android.graphics.Color.WHITE
+
+	private fun openContinuous(index: Int, position: Double) {
+		chapter = index
+		scrollFraction = position
+		pending = position
+		scrollSeekPending = true
+		ready = false
+		if (scrollHostLoaded) {
+			evaluateJavascript("window.dsReader?.seek($index,$position)") { queueSnapshot() }
+		} else if (!scrollHostOpening) {
+			scrollHostOpening = true
+			revision++
+			loadUrl(scrollUrl.toString())
+		}
+	}
+
+	private fun initializeScrollHost() {
+		val ticket = revision
+		val script = PUBLISHER_SCROLL_SCRIPT + "\nwindow.dsReader.init(" + scrollUrls + "," + chapter + "," +
+			scrollFraction + "," + JSONObject.quote(css) + "," + JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + ");"
+		evaluateJavascript(script) {
+			if (disposed || ticket != revision || !continuous) return@evaluateJavascript
+			scrollHostLoaded = true
+			scrollHostOpening = false
+			evaluateJavascript("window.dsReader.style(" + JSONObject.quote(css) + "," +
+				JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + ");window.dsReader.seek($chapter,$scrollFraction);") {
+				queueSnapshot()
+			}
+		}
+	}
+
+	private fun queueSnapshot() {
+		if (disposed || !continuous || !scrollHostLoaded) return
+		if (snapshotInFlight) {
+			snapshotAgain = true
+			return
+		}
+		if (snapshotQueued) return
+		snapshotQueued = true
+		postDelayed({
+			snapshotQueued = false
+			if (disposed || !continuous || !scrollHostLoaded) return@postDelayed
+			snapshotInFlight = true
+			val ticket = revision
+			evaluateJavascript("window.dsReader?.snapshot()") { json ->
+				snapshotInFlight = false
+				if (disposed || !continuous || ticket != revision) return@evaluateJavascript
+				val result = runCatching { JSONObject(json) }.getOrNull()
+				val index = result?.optInt("chapter", -1) ?: -1
+				if (index in urls.indices && result != null && result.optBoolean("ready")) {
+					if (!scrollSeekPending || index == chapter) {
+						chapter = index
+						scrollFraction = result.optDouble("fraction", 0.0).coerceIn(0.0, 1.0)
+						scrollSeekPending = false
+						ready = true
+						onProgress()
+					}
+				}
+				if (snapshotAgain || scrollSeekPending || !ready) {
+					snapshotAgain = false
+					queueSnapshot()
+				}
+			}
+		}, 65L)
 	}
 
 	private fun applyStyle(position: Double) {
@@ -179,6 +286,7 @@ internal class PublisherHtmlView(
 
 	fun seek(position: Double) {
 		pending = position.coerceIn(0.0, 1.0)
+		if (continuous) { if (chapter >= 0) openContinuous(chapter, pending); return }
 		if (!ready || disposed) return
 		val max = maxScroll()
 		val raw = (max * pending).roundToInt()
@@ -191,6 +299,7 @@ internal class PublisherHtmlView(
 
 	fun step(delta: Int) {
 		if (!ready || delta == 0) return
+		if (continuous) { scrollBy(0, (height * 0.9 * delta).roundToInt()); return }
 		val current = if (paged) scrollX else scrollY
 		val max = maxScroll()
 		val step = (extent() * if (paged) 1.0 else 0.9).roundToInt().coerceAtLeast(1)
@@ -204,6 +313,11 @@ internal class PublisherHtmlView(
 
 	fun scrollPixels(delta: Int): Boolean {
 		if (!ready || paged || delta == 0) return false
+		if (continuous) {
+			if (!canScrollVertically(if (delta > 0) 1 else -1)) { queueSnapshot(); return false }
+			scrollBy(0, delta)
+			return true
+		}
 		if (!canScrollVertically(if (delta > 0) 1 else -1)) {
 			val target = chapter + if (delta > 0) 1 else -1
 			if (target !in urls.indices) return false
@@ -216,7 +330,7 @@ internal class PublisherHtmlView(
 
 	override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
 		super.onScrollChanged(l, t, oldl, oldt)
-		if (ready && !disposed) onProgress()
+		if (continuous) queueSnapshot() else if (ready && !disposed) onProgress()
 	}
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -248,7 +362,7 @@ internal class PublisherHtmlView(
 				}
 				val result = super.onTouchEvent(event)
 				val dy = event.y - downY
-				if (ready && !paged && !multiTouch && abs(dy) > 64 * resources.displayMetrics.density &&
+				if (ready && !continuous && !paged && !multiTouch && abs(dy) > 64 * resources.displayMetrics.density &&
 					abs(dy) > abs(event.x - downX) * 1.5f) {
 					if (dy < 0 && startFraction >= 0.99) open(chapter + 1, 0.0)
 					if (dy > 0 && startFraction <= 0.01) open(chapter - 1, 1.0)

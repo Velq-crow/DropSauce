@@ -678,11 +678,9 @@ internal class PublisherHtmlView(
 				val cssRange = result?.optDouble("range", Double.NaN) ?: Double.NaN
 				val nativeRange = maxScroll()
 				val scale = if (cssWidth > 0 && width > 0) width / cssWidth else 0.0
-				val expected = cssRange * scale
-				val geometryReady = scale.isFinite() && scale > 0 && expected.isFinite() &&
-					(result?.optBoolean("settled") == true) &&
-					abs(expected - nativeRange) <= maxOf(4.0, height * .05, expected * .01) &&
-					(expected <= 2 || nativeRange > 0)
+				val geometryReady = PublisherScrollRestore.rangeReady(cssRange, scale, nativeRange, height,
+					result?.optBoolean("settled") == true) &&
+					(nativeRange > 0 || pending < .02)
 				val anchorY = result?.optDouble("y", Double.NaN) ?: Double.NaN
 				val target = if (geometryReady) PublisherScrollRestore.target(nativeRange, scale, anchorY, pending) else -1
 				if (geometryReady && target >= 0) {

@@ -15,21 +15,22 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  let urls=[], titles=[], css='', bionic=false, bg='#fff', active=-1, target=null, lastHeight=0;
  let updating=false;
  const textPosition=${PUBLISHER_TEXT_POSITION_SCRIPT};
- let starting=true;
+ let starting=true, initialBufferPending=false;
  body.style.visibility='hidden';
  function updateTail(){
    const last=body.lastElementChild;
-   body.style.paddingBottom=last?Math.max(0,window.innerHeight-last.offsetHeight)+'px':'0px';
+   const temporaryTail=(starting||initialBufferPending)&&last&&Number(last.dataset.chapter)<urls.length-1;
+   body.style.paddingBottom=last?(temporaryTail?window.innerHeight:Math.max(0,window.innerHeight-last.offsetHeight))+'px':'0px';
  }
  function extendAhead(){
-   if(!frames.size||frames.size>=7)return;
+   if(starting||initialBufferPending||target||!frames.size||frames.size>=7)return;
    const end=Math.max(...frames.keys());
    if(end+1<urls.length&&body.scrollHeight-window.scrollY<window.innerHeight*1.5)create(end+1);
  }
  function top(f){return f.getBoundingClientRect().top+window.scrollY;}
  function scrollY(y){window.scrollTo(0,Math.max(0,y));}
  function visible(){
-   const y=window.scrollY+2;
+   const y=window.scrollY+0.5;
    let found=null;
    for(const f of body.children){
      if(f.tagName!=='IFRAME')continue;
@@ -179,7 +180,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    // For a distant jump discard the old window instead of scrolling through a book-sized DOM.
    if(!frames.has(i)){
      for(const n of Array.from(frames.keys()))remove(n);
-     windowFor(i);
+     if(starting)create(i);else windowFor(i);
    }
    const f=frames.get(i);
    active=i;
@@ -194,20 +195,34 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
        try{const point=textPosition.locate(f.contentDocument,saved.anchor,saved.quote||'');if(point)coordinate=point.y-(saved.inset||0);}catch(e){}
      }
    }
-   scrollY(top(f)+Math.max(0,Math.min(i===urls.length-1?h:h-1,coordinate)));
-   windowFor(i);
-   if(starting){starting=false;body.style.visibility='visible';}
+   scrollY(top(f)+Math.max(0,Math.min(i===urls.length-1?h:Math.max(0,h-2),coordinate)));
+   if(starting){
+     starting=false;initialBufferPending=true;body.style.visibility='visible';
+   }else if(!initialBufferPending)windowFor(i);
  }
  function style(s,background,bold){
-   const p=position(true);
+   if(css===s&&bg===background&&bionic===bold)return;
+   const p=position(!starting&&!target);
    css=s;bg=background;bionic=bold;
    body.style.background=bg;doc.documentElement.style.background=bg;
    frames.forEach(f=>{f.style.background=bg;apply(f);measure(f);});
-   if(p.ready&&!target)seek(p.chapter,p.fraction,{anchor:p.anchor,inset:p.inset,quote:p.quote});
+   if(p.ready&&!target&&!starting)seek(p.chapter,p.fraction,{anchor:p.anchor,inset:p.inset,quote:p.quote});
  }
  function snapshot(withAnchor=false){
    if(target||starting)return {chapter:target?target.index:active,fraction:target?target.fraction:0,ready:false};
    const p=position();
+   if(initialBufferPending&&p.ready&&p.chapter===active){
+     const initial=active;
+     // Return the resolved position first; only then start loading neighbours.
+     setTimeout(()=>{
+       if(!initialBufferPending)return;
+       initialBufferPending=false;
+       if(!target&&active===initial)windowFor(initial);
+       else if(active>=0)windowFor(active);
+       updateTail();
+     },120);
+     return position(withAnchor);
+   }
    if(p.chapter>=0&&p.chapter!==active){active=p.chapter;windowFor(active);}
    // A run of very short chapters may fit within one viewport. Extend the
    // forward buffer as needed, but do not grow it without a limit.

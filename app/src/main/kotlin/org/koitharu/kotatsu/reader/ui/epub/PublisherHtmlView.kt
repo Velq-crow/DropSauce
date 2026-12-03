@@ -118,6 +118,8 @@ internal class PublisherHtmlView(
 	private var paintedDecorations: String? = null
 	var onTextAction: ((Int, PublisherHtmlTextSelection) -> Unit)? = null
 	val hasTextSelection get() = selectionMode != null
+	var supportsTextDecorations: Boolean? = null
+		private set
 
 	init {
 		setTag(R.id.tag_epub_selectable_text, true)
@@ -165,6 +167,10 @@ internal class PublisherHtmlView(
 
 			override fun onPageFinished(view: WebView, url: String) {
 				if (disposed) return
+				val ticket = revision
+				evaluateJavascript("!!window.CSS?.highlights && typeof window.Highlight==='function'") { supported ->
+					if (!disposed && ticket == revision) supportsTextDecorations = supported == "true"
+				}
 				if (continuous) {
 					if (key(Uri.parse(url)) == scrollUrl?.let(::key) && !scrollHostLoaded) initializeScrollHost()
 					return
@@ -205,6 +211,7 @@ internal class PublisherHtmlView(
 				if (selectionMode === mode) selectionMode = null
 				parent?.requestDisallowInterceptTouchEvent(false)
 				callback.onDestroyActionMode(mode)
+				if (paged && ready) reconcilePage()
 			}
 			override fun onGetContentRect(mode: ActionMode, view: android.view.View, outRect: Rect) {
 				if (callback is ActionMode.Callback2) callback.onGetContentRect(mode, view, outRect)
@@ -1000,12 +1007,12 @@ internal class PublisherHtmlView(
 	// Links within a chapter can scroll Chromium directly to an anchor. Snap that
 	// movement back to a complete page too, without treating animation frames as progress.
 	private fun reconcilePage() {
-		if (pageReconcileQueued || chapterTransition != null || scrollX == pageOffset(settledPage)) return
+		if (hasTextSelection || pageReconcileQueued || chapterTransition != null || scrollX == pageOffset(settledPage)) return
 		pageReconcileQueued = true
 		val ticket = revision
 		postDelayed({
 			pageReconcileQueued = false
-			if (!disposed && paged && ready && !pageTouchActive && pageAnimation == null && chapterTransition == null && ticket == revision) {
+			if (!disposed && paged && ready && !hasTextSelection && !pageTouchActive && pageAnimation == null && chapterTransition == null && ticket == revision) {
 				val count = pageCount
 				val target = PublisherPageGeometry.index(scrollX.toDouble() / maxScroll().coerceAtLeast(1), count)
 				if (target != pageIndex || abs(scrollX - pageOffset(target)) > 2) settlePage(target, false)

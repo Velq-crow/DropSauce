@@ -53,6 +53,8 @@ internal class PublisherHtmlView(
 	private var lastAnchorCapture = 0L
 	private var trailingAnchorQueued = false
 	private var anchorGeneration = 0
+	private var pageAnchors: List<PublisherTextAnchor?> = emptyList()
+	private var singleAnchorQueued = false
 	private fun layoutKey() = "${width}x${height}:${resources.displayMetrics.density}:${css.hashCode()}:$bionic:$rtl"
 	private var snapshotQueued = false
 	private var snapshotInFlight = false
@@ -123,6 +125,7 @@ internal class PublisherHtmlView(
 					visibleChapter = target
 					restorePosition = null
 					capturedPosition = null
+					pageAnchors = emptyList()
 					pending = 0.0
 					ready = false
 					documentReady = false
@@ -203,6 +206,7 @@ internal class PublisherHtmlView(
 		documentReady = false
 		visibleChapter = index
 		capturedPosition = null
+		pageAnchors = emptyList()
 		pending = target
 		loadUrl(urls[index].toString())
 	}
@@ -318,17 +322,24 @@ internal class PublisherHtmlView(
 						scrollCssWidth = result.optDouble("viewportWidth", 0.0)
 						scrollChapterHeight = result.optDouble("chapterHeight", 0.0)
 						val coordinate = result.optDouble("coordinate", 0.0)
-						val old = capturedPosition?.takeIf { capturedChapter == index && it.layout == layoutKey() && abs(it.coordinate - coordinate) < 3 }
-						capturedPosition = PublisherReadingPosition(false, layoutKey(), coordinate,
-							result.optInt("anchor", old?.anchor ?: -1), result.optDouble("inset", old?.inset ?: 0.0), scrollFraction)
-						capturedChapter = index
+						val old = capturedPosition?.takeIf { capturedChapter == index && it.layout == layoutKey() }
+						// Cheap window snapshots need not replace a useful text anchor.
+						if (withAnchor || old == null) {
+							capturedPosition = PublisherReadingPosition(false, layoutKey(), coordinate,
+								result.optInt("anchor", -1), result.optDouble("inset", 0.0), scrollFraction,
+								result.optString("quote"))
+							capturedChapter = index
+						}
 						// A short final scroll may finish inside the anchor throttle window.
 						// Capture once more at rest, not on every animation frame.
-						if (!withAnchor && capturedPosition?.anchor == -1 && !trailingAnchorQueued) {
+						if (!withAnchor && (capturedPosition?.let { abs(it.coordinate - coordinate) > 1 } != false) && !trailingAnchorQueued) {
 							trailingAnchorQueued = true
 							postDelayed({
 								trailingAnchorQueued = false
-								if (!disposed && continuous && capturedPosition?.anchor == -1) queueSnapshot()
+								if (!disposed && continuous) {
+									lastAnchorCapture = 0L
+									queueSnapshot()
+								}
 							}, 360L)
 						}
 						restorePosition = null
@@ -372,33 +383,47 @@ internal class PublisherHtmlView(
 		if (!ready || disposed) return restorePosition
 		if (visibleChapter !in urls.indices) return null
 		val cached = capturedPosition?.takeIf { capturedChapter == visibleChapter && it.layout == layoutKey() && it.paged == paged }
-		if (paged) return PublisherReadingPosition(true, layoutKey(), pageIndex.toDouble(),
-			cached?.takeIf { it.coordinate == pageIndex.toDouble() }?.anchor ?: -1, 0.0, fraction)
+		if (paged) {
+			val anchor = pageAnchors.getOrNull(pageIndex)
+			return PublisherReadingPosition(true, layoutKey(), pageIndex.toDouble(), anchor?.index ?: -1,
+				0.0, fraction, anchor?.quote.orEmpty())
+		}
 		if (continuous) {
 			if (cached == null || scrollCssWidth <= 0 || width <= 0) return null
 			val y = scrollY.toDouble() * scrollCssWidth / width - scrollOrigin
 			if (y < -2 || y >= scrollChapterHeight) return cached
 			val coordinate = y.coerceAtLeast(0.0)
-			return cached.copy(coordinate = coordinate, anchor = if (abs(coordinate - cached.coordinate) < 3) cached.anchor else -1)
+			return cached.copy(coordinate = coordinate, anchor = if (abs(coordinate - cached.coordinate) <= 3) cached.anchor else -1,
+				quote = if (abs(coordinate - cached.coordinate) <= 3) cached.quote else "")
 		}
 		val coordinate = scrollY / resources.displayMetrics.density.toDouble()
-		return PublisherReadingPosition(false, layoutKey(), coordinate, cached?.anchor ?: -1, cached?.inset ?: 0.0, fraction)
+		val anchor = cached?.takeIf { abs(it.coordinate - coordinate) <= 3 }
+		return PublisherReadingPosition(false, layoutKey(), coordinate, anchor?.anchor ?: -1, anchor?.inset ?: 0.0, fraction, anchor?.quote.orEmpty())
 	}
 
-	private fun capturePageAnchor() {
-		if (!paged || !ready || disposed) return
+	/** Cached per-page anchors are immediately available, even on a fast close. */
+	fun textAnchor(): PublisherTextAnchor? {
+		if (!hasStablePosition) return null
+		if (paged) return pageAnchors.getOrNull(pageIndex)
+		return capturedPosition?.takeIf { capturedChapter == visibleChapter && it.anchor >= 0 }?.textAnchor()
+	}
+
+	private fun queueSingleAnchor() {
+		if (disposed || continuous || paged || !ready || singleAnchorQueued) return
+		singleAnchorQueued = true
 		val ticket = revision
-		val generation = ++anchorGeneration
-		val index = visibleChapter
-		val page = pageIndex
-		val layout = layoutKey()
-		evaluateJavascript("(function(){const p=$PUBLISHER_TEXT_POSITION_SCRIPT;return p.capture(document,0,0,innerWidth,innerHeight,true);})()") { json ->
-			if (disposed || revision != ticket || generation != anchorGeneration || index != visibleChapter || page != pageIndex) return@evaluateJavascript
-			val value = runCatching { JSONObject(json) }.getOrNull() ?: return@evaluateJavascript
-			capturedPosition = PublisherReadingPosition(true, layout, page.toDouble(), value.optInt("anchor", -1), value.optDouble("inset", 0.0), fraction)
-			capturedChapter = index
-			onProgress()
-		}
+		postDelayed({
+			singleAnchorQueued = false
+			if (disposed || revision != ticket || continuous || paged || !ready) return@postDelayed
+			evaluateJavascript("(function(){const p=window.__dsTextPosition;if(!p)return null;return p.capture(document,0,0,innerWidth,innerHeight,false);})()") { json ->
+				if (disposed || ticket != revision || !ready || paged || continuous) return@evaluateJavascript
+				val value = runCatching { JSONObject(json) }.getOrNull() ?: return@evaluateJavascript
+				capturedPosition = PublisherReadingPosition(false, layoutKey(), scrollY / resources.displayMetrics.density.toDouble(),
+					value.optInt("anchor", -1), value.optDouble("inset", 0.0), fraction, value.optString("quote"))
+				capturedChapter = visibleChapter
+				onProgress()
+			}
+		}, 250L)
 	}
 
 	private fun applyStyle(position: Double) {
@@ -411,6 +436,7 @@ internal class PublisherHtmlView(
 		val pageEndScript = PUBLISHER_PAGE_END_SCRIPT
 		val savedPosition = restorePosition
 		val savedJson = restoreJson(savedPosition, paged)
+		pageAnchors = emptyList()
 		val script = """
 			(function(){
 				const ns='http://www.w3.org/1999/xhtml';
@@ -448,18 +474,26 @@ internal class PublisherHtmlView(
 						if(changed){f.append(document.createTextNode(t.slice(last)));n.replaceWith(f);}
 					}
 				}
-				$pageEndScript($paged);
+				const count=$pageEndScript($paged);
+				const p=$PUBLISHER_TEXT_POSITION_SCRIPT;
+				window.__dsTextPosition=p;
+				const result={};
 				const saved=$savedJson;
 				if(saved&&!saved.exact&&saved.anchor>=0){
-					const p=$PUBLISHER_TEXT_POSITION_SCRIPT,point=p.locate(document,saved.anchor);
-					if(point)return {page:Math.floor((point.x+window.scrollX+1)/window.innerWidth),y:point.y+window.scrollY-saved.inset};
+					const point=p.locate(document,saved.anchor,saved.quote||'');
+					if(point){result.page=Math.floor((point.x+window.scrollX+1)/window.innerWidth);result.y=point.y+window.scrollY-saved.inset;}
 				}
-				return null;
+				if($paged)result.anchors=p.pages(document,window.innerWidth,count);
+				return result;
 			})()
 		""".trimIndent()
 		evaluateJavascript(script) { json ->
 			if (disposed || revision != ticket) return@evaluateJavascript
 			val anchorTarget = runCatching { JSONObject(json) }.getOrNull()
+			val anchors = anchorTarget?.optJSONArray("anchors")
+			pageAnchors = if (anchors == null) emptyList() else List(anchors.length()) { i ->
+				anchors.optJSONObject(i)?.let { PublisherTextAnchor(it.optInt("anchor", -1), it.optString("quote")) }
+			}
 			if (!paged) {
 				postDelayed({
 					if (!disposed && revision == ticket) {
@@ -467,6 +501,7 @@ internal class PublisherHtmlView(
 						val y = if (savedPosition?.paged == false && savedPosition.layout == layoutKey()) savedPosition.coordinate else anchorTarget?.optDouble("y", Double.NaN)
 						restorePosition = null
 						if (y != null && y.isFinite()) scrollTo(0, (y * resources.displayMetrics.density).roundToInt().coerceIn(0, maxScroll())) else seek(pending)
+						queueSingleAnchor()
 						onProgress()
 					}
 				}, 100L)
@@ -479,7 +514,9 @@ internal class PublisherHtmlView(
 				if (completed || disposed || revision != ticket) return
 				completed = true
 				ready = true
-				val page = if (savedPosition?.paged == true && savedPosition.layout == layoutKey()) savedPosition.coordinate.roundToInt() else anchorTarget?.optInt("page", -1)?.takeIf { it >= 0 }
+				val page = if (savedPosition?.paged == true && savedPosition.layout == layoutKey()) savedPosition.coordinate.roundToInt()
+				else anchorTarget?.optInt("page", -1)?.takeIf { it >= 0 }
+					?: savedPosition?.takeIf { it.paged && it.coordinate >= 0 }?.coordinate?.roundToInt()
 				restorePosition = null
 				if (page != null) settlePage(page, false) else seek(pending)
 				revealChapterWhenDrawn()
@@ -536,7 +573,6 @@ internal class PublisherHtmlView(
 		if (!animate || !animatePages() || scrollX == target) {
 			scrollTo(target, 0)
 			onProgress()
-			capturePageAnchor()
 			return
 		}
 		val animator = ValueAnimator.ofInt(scrollX, target).apply {
@@ -549,7 +585,6 @@ internal class PublisherHtmlView(
 					pageAnimation = null
 					scrollTo(target, 0)
 					onProgress()
-					capturePageAnchor()
 				}
 			})
 		}
@@ -567,6 +602,7 @@ internal class PublisherHtmlView(
 			return
 		}
 		scrollTo(0, (maxScroll() * pending).roundToInt())
+		queueSingleAnchor()
 		onProgress()
 	}
 
@@ -618,7 +654,7 @@ internal class PublisherHtmlView(
 			try { scrollTo(l, 0) } finally { correctingVerticalScroll = false }
 		}
 		if (continuous) { snapshotRetries = 0; queueSnapshot() }
-		else if (ready && !disposed && !paged) onProgress()
+		else if (ready && !disposed && !paged) queueSingleAnchor()
 		else if (paged && ready && !disposed && !pageTouchActive && pageAnimation == null) reconcilePage()
 	}
 

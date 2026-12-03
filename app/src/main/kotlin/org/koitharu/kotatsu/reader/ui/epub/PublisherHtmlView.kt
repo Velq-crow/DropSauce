@@ -60,6 +60,7 @@ internal class PublisherHtmlView(
 	private var pageAnchors: List<PublisherTextAnchor?> = emptyList()
 	private val pageAnchorCache = android.util.LruCache<String, List<PublisherTextAnchor?>>(5)
 	private var singleAnchorQueued = false
+	private var singleCssWidth = 0.0
 	private var initialRestore = true
 	private val startupCover = android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE)
 	private fun layoutKey() = "${width}x${height}:${resources.displayMetrics.density}:${css.hashCode()}:$bionic:$rtl"
@@ -70,11 +71,13 @@ internal class PublisherHtmlView(
 	private var scrollSeekGeneration = 0
 	private var snapshotRetries = 0
 	private var lastDiagnosticSample = 0L
-	private val continuous get() = !paged && singleArchive && scrollUrl != null && !continuousDisabled
+	private val continuous get() = !paged && epubResources.supportsContinuous && scrollUrl != null && !continuousDisabled
 	private var visibleChapter: Int = -1
 	val chapter: Int get() = originalIndices.getOrNull(visibleChapter) ?: -1
-	val chapterLoadFailed: Boolean get() = visibleChapter in urls.indices && epubResources.isRemote(urls[visibleChapter]) &&
-		remote?.failed(urls[visibleChapter].path.orEmpty().removePrefix("/")) == true
+	val chapterLoadFailed: Boolean get() =
+		urls.getOrNull(visibleChapter)?.let(epubResources::remoteChapterEntry)?.let { remote?.failed(it) } == true
+	var scrollRestoreFailed = false
+		private set
 	val hasStablePosition: Boolean get() = ready && !disposed && visibleChapter in urls.indices && !chapterLoadFailed
 	private var ready = false
 	private var documentReady = false
@@ -177,6 +180,8 @@ internal class PublisherHtmlView(
 	} else {
 		(computeVerticalScrollRange() - height).coerceAtLeast(0)
 	}
+	private fun singleCoordinate(): Double = scrollY / (if (singleCssWidth > 0 && width > 0) width / singleCssWidth else resources.displayMetrics.density.toDouble())
+
 	private fun continuousCoordinate(): Double? {
 		if (!ready || scrollCssWidth <= 0 || width <= 0 || scrollChapterHeight <= 0) return null
 		val coordinate = scrollY.toDouble() * scrollCssWidth / width - scrollOrigin
@@ -212,6 +217,7 @@ internal class PublisherHtmlView(
 				"singleArchive=$singleArchive scrollHostAvailable=${scrollUrl != null} " +
 				"continuousDisabled=$continuousDisabled remoteChapters=${remote?.hasChapters == true}"
 		}
+		scrollRestoreFailed = false
 		restorePosition = saved
 		if (continuous) {
 			openContinuous(index, target, saved)
@@ -487,7 +493,7 @@ internal class PublisherHtmlView(
 			return cached.copy(coordinate = coordinate, anchor = if (abs(coordinate - cached.coordinate) <= 3) cached.anchor else -1,
 				quote = if (abs(coordinate - cached.coordinate) <= 3) cached.quote else "")
 		}
-		val coordinate = scrollY / resources.displayMetrics.density.toDouble()
+		val coordinate = singleCoordinate()
 		val anchor = cached?.takeIf { abs(it.coordinate - coordinate) <= 3 }
 		return PublisherReadingPosition(false, layoutKey(), coordinate, anchor?.anchor ?: -1, anchor?.inset ?: 0.0, fraction, anchor?.quote.orEmpty())
 	}
@@ -497,7 +503,7 @@ internal class PublisherHtmlView(
 		if (!hasStablePosition) return null
 		if (paged) return pageAnchors.getOrNull(pageIndex)
 		val cached = capturedPosition?.takeIf { capturedChapter == visibleChapter && it.anchor >= 0 } ?: return null
-		val coordinate = if (continuous) continuousCoordinate() ?: return null else scrollY / resources.displayMetrics.density.toDouble()
+		val coordinate = if (continuous) continuousCoordinate() ?: return null else singleCoordinate()
 		// A throttled callback may still describe the previous line. Never save
 		// that as the new location; use the live fraction until the next anchor.
 		return cached.takeIf { abs(it.coordinate - coordinate) <= 8 }?.textAnchor()
@@ -510,10 +516,14 @@ internal class PublisherHtmlView(
 		postDelayed({
 			singleAnchorQueued = false
 			if (disposed || revision != ticket || continuous || paged || !ready) return@postDelayed
-			evaluateJavascript("(function(){const p=window.__dsTextPosition;if(!p)return null;return p.capture(document,0,0,innerWidth,innerHeight,false);})()") { json ->
+			evaluateJavascript("(function(){const p=window.__dsTextPosition;if(!p)return null;const root=document.scrollingElement||document.documentElement;const key=innerWidth+':'+root.scrollHeight;if(window.__dsAnchorGeometry!==key){p.invalidateGeometry(document);window.__dsAnchorGeometry=key;}return Object.assign(p.capture(document,0,0,innerWidth,innerHeight,false),{coordinate:window.scrollY,viewportWidth:innerWidth});})()") { json ->
 				if (disposed || ticket != revision || !ready || paged || continuous) return@evaluateJavascript
 				val value = runCatching { JSONObject(json) }.getOrNull() ?: return@evaluateJavascript
-				capturedPosition = PublisherReadingPosition(false, layoutKey(), scrollY / resources.displayMetrics.density.toDouble(),
+				val cssWidth = value.optDouble("viewportWidth", 0.0)
+				val coordinate = value.optDouble("coordinate", Double.NaN)
+				if (!cssWidth.isFinite() || cssWidth <= 0 || !coordinate.isFinite()) return@evaluateJavascript
+				singleCssWidth = cssWidth
+				capturedPosition = PublisherReadingPosition(false, layoutKey(), coordinate,
 					value.optInt("anchor", -1), value.optDouble("inset", 0.0), fraction, value.optString("quote"))
 				capturedChapter = visibleChapter
 				onProgress()
@@ -524,6 +534,7 @@ internal class PublisherHtmlView(
 	private fun applyStyle(position: Double) {
 		cancelPageAnimation()
 		ready = false
+		scrollRestoreFailed = false
 		pending = position
 		val ticket = ++revision
 		val styleText = JSONObject.quote(css)
@@ -597,18 +608,7 @@ internal class PublisherHtmlView(
 			}
 			if (paged && pageAnchors.isNotEmpty() && anchors != null) pageAnchorCache.put(cacheKey, pageAnchors)
 			if (!paged) {
-				postDelayed({
-					if (!disposed && revision == ticket) {
-						ready = true
-						val y = if (savedPosition?.paged == false && savedPosition.layout == layoutKey()) savedPosition.coordinate else anchorTarget?.optDouble("y", Double.NaN)
-						restorePosition = null
-						if (y != null && y.isFinite()) scrollTo(0, (y * resources.displayMetrics.density).roundToInt().coerceIn(0, maxScroll())) else seek(pending)
-						breadcrumb("HtmlReader") { "single-chapter restore targetY=$y ${diagnosticPosition()}" }
-						queueSingleAnchor()
-						revealInitialPosition()
-						onProgress()
-					}
-				}, 100L)
+				restoreSingleScroll(ticket, savedPosition, savedJson)
 				return@evaluateJavascript
 			}
 			// Wait for Chromium's new layout to reach the compositor before
@@ -633,6 +633,85 @@ internal class PublisherHtmlView(
 			postDelayed({ finish() }, 160L)
 			invalidate()
 		}
+	}
+
+	/**
+	 * JS can report a text position before the compositor exposes a matching native
+	 * scroll range. Re-measure after layout, then confirm the actual scroll before
+	 * exposing the position to history. Never publish a transient zero on timeout.
+	 */
+	private fun restoreSingleScroll(ticket: Int, saved: PublisherReadingPosition?, savedJson: String) {
+		val started = android.os.SystemClock.uptimeMillis()
+		val timeout = if (remote?.hasChapters == true) 30000L else 8000L
+		var previousRange = -1
+		var previousTarget = -1
+		var previousCssWidth = 0.0
+		var stableSamples = 0
+		var attempts = 0
+		val script = """
+			(function(){
+			 const root=document.scrollingElement||document.documentElement,p=window.__dsTextPosition,saved=$savedJson;
+			 const viewport=window.innerWidth,range=Math.max(0,root.scrollHeight-root.clientHeight);
+			 let y=null;
+			 if(saved&&!saved.paged&&saved.exact&&Number.isFinite(saved.coordinate))y=saved.coordinate;
+			 else if(saved&&saved.anchor>=0&&p){
+			   const point=p.locate(document,saved.anchor,saved.quote||'');
+			   if(point)y=point.y+window.scrollY-(saved.inset||0);
+			 }
+			 const pendingImages=Array.from(document.images).some(img=>img.loading!=='lazy'&&!img.complete);
+			 return {viewport,range,y,settled:document.readyState==='complete'&&!pendingImages&&document.fonts?.status!=='loading'};
+			})()
+		""".trimIndent()
+		fun sample() {
+			if (disposed || revision != ticket || paged || continuous) return
+			if (android.os.SystemClock.uptimeMillis() - started >= timeout) {
+				breadcrumb("HtmlReader") { "single restore timed out attempts=$attempts requestedFraction=$pending ${diagnosticPosition()}" }
+				scrollRestoreFailed = true
+				onProgress()
+				return
+			}
+			attempts++
+			evaluateJavascript(script) { json ->
+				if (disposed || revision != ticket || paged || continuous) return@evaluateJavascript
+				val result = runCatching { JSONObject(json) }.getOrNull()
+				val cssWidth = result?.optDouble("viewport", 0.0) ?: 0.0
+				val cssRange = result?.optDouble("range", Double.NaN) ?: Double.NaN
+				val nativeRange = maxScroll()
+				val scale = if (cssWidth > 0 && width > 0) width / cssWidth else 0.0
+				val expected = cssRange * scale
+				val geometryReady = scale.isFinite() && scale > 0 && expected.isFinite() &&
+					(result?.optBoolean("settled") == true) &&
+					abs(expected - nativeRange) <= maxOf(4.0, height * .05, expected * .01) &&
+					(expected <= 2 || nativeRange > 0)
+				val anchorY = result?.optDouble("y", Double.NaN) ?: Double.NaN
+				val target = if (geometryReady) PublisherScrollRestore.target(nativeRange, scale, anchorY, pending) else -1
+				if (geometryReady && target >= 0) {
+					singleCssWidth = cssWidth
+					val alreadyAtTarget = abs(scrollY - target) <= 2
+					stableSamples = if (alreadyAtTarget && abs(previousRange - nativeRange) <= 2 &&
+						abs(previousTarget - target) <= 2 && abs(previousCssWidth - cssWidth) <= .5) stableSamples + 1 else 0
+					if (!alreadyAtTarget) scrollTo(0, target)
+					previousRange = nativeRange
+					previousTarget = target
+					previousCssWidth = cssWidth
+					if (stableSamples >= 2) {
+						ready = true
+						restorePosition = null
+						breadcrumb("HtmlReader") { "single restore verified target=$target cssY=$anchorY attempts=$attempts ${diagnosticPosition()}" }
+						queueSingleAnchor()
+						revealInitialPosition()
+						onProgress()
+						return@evaluateJavascript
+					}
+				} else stableSamples = 0
+				if (attempts == 1 || attempts % 20 == 0) breadcrumb("HtmlReader") {
+					"single restore waiting attempts=$attempts cssRange=$cssRange nativeRange=$nativeRange " +
+						"cssWidth=$cssWidth target=$target y=$scrollY requestedFraction=$pending anchor=${saved?.anchor}"
+				}
+				postDelayed({ sample() }, 80L)
+			}
+		}
+		postDelayed({ sample() }, 80L)
 	}
 
 	private fun cancelChapterTransition() {

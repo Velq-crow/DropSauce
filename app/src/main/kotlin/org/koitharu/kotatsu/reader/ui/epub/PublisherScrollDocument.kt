@@ -13,7 +13,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  hostStyle.textContent='html,body{margin:0;padding:0;overflow-x:hidden;overflow-anchor:none;} iframe{display:block;width:100%;border:0;margin:0;padding:0;overflow:hidden;overflow-anchor:none;}';
  doc.head.appendChild(hostStyle);
  let urls=[], titles=[], css='', bionic=false, bg='#fff', active=-1, target=null, lastHeight=0;
- let updating=false;
+ let updating=false, diagnosticRestore=null;
  const textPosition=${PUBLISHER_TEXT_POSITION_SCRIPT};
  let starting=true, initialBufferPending=false, bufferScheduled=false;
  // The native loading cover hides the first layout without suppressing WebView drawing.
@@ -218,6 +218,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    }
    // Only a verified snapshot may release the initial loading cover.
    if(!verify)return false;
+   diagnosticRestore={chapter:t.index,requestedFraction:t.fraction,requestedAnchor:t.position?.anchor??-1,wanted:coordinate,actual:window.scrollY-top(f),height:f.offsetHeight};
    target=null;
    if(starting){starting=false;initialBufferPending=true;}
    else if(!initialBufferPending)windowFor(t.index);
@@ -231,6 +232,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    }
    active=i;
    if(!frames.has(i))return;
+   diagnosticRestore=null;
    target={index:i,fraction:fraction,position:saved};
    attemptSeek();
  }
@@ -277,7 +279,20 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  });
  window.dsReader={
    init(list,chapterTitles,i,fraction,s,background,bold,saved=null){urls=list;titles=chapterTitles;css=s;bg=background;bionic=bold;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction,saved);},
-   style,seek,snapshot
+   style,seek,snapshot(withAnchor=false,diagnostics=false){
+     const p=snapshot(withAnchor);
+     if(diagnostics){
+       try{
+         const f=frames.get(p.chapter), next=frames.get(p.chapter+1);
+         const images=f?Array.from(f.contentDocument?.images||[]):[];
+         p.debug={frames:frames.size,hostY:window.scrollY,hostMax:Math.max(0,(doc.scrollingElement||doc.documentElement).scrollHeight-window.innerHeight),viewportHeight:window.innerHeight,
+           currentReady:!!f?._ready,nextPresent:!!next,nextReady:!!next?._ready,nextHeight:next?.offsetHeight??-1,
+           images:images.length,pendingImages:images.filter(img=>!img.complete).length,failedImages:images.filter(img=>img.complete&&img.naturalWidth===0).length,
+           restoring:!!target,restore:diagnosticRestore};
+       }catch(e){}
+     }
+     return p;
+   }
  };
 })();
 """

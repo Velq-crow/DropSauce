@@ -543,12 +543,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}
 			val offset = ReaderState.decodeEpubOffset(state.scroll)
 				?: (locatorLength(chapter).toLong() * state.scroll.coerceIn(0, 1000) / 1000).toInt()
+			if (html) android.util.Log.d("HtmlReaderStartup", "resume chapter=${state.chapterId} page=${state.page} scroll=${state.scroll} nativeOffset=$offset")
 			renderMode(
 				Locator(chapter, offset),
 				state.page.takeIf { isPagedMode },
 				centered = state.page == ReaderState.EPUB_PAGE_CENTERED,
 				htmlPosition = if (wantsHtml()) htmlRestorePosition(Locator(chapter, offset),
-					state.page.takeIf { isPagedMode && it >= 0 }, ReaderState.decodeEpubOffset(state.scroll) != null) else null,
+					state.page.takeIf { isPagedMode && it >= 0 }, ReaderState.decodeEpubOffset(state.scroll) != null)
+					.let { position -> if (state.scroll >= 0) position.copy(fraction = state.scroll.coerceIn(0, 1000) / 1000.0) else position } else null,
 			)
 		} finally {
 			if (publisherHtmlView?.hasStablePosition != false) setChapterLoading(false)
@@ -1535,9 +1537,13 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun htmlOffset(web: PublisherHtmlView): Int? {
 		if (!web.hasStablePosition) return null
-		if ((web.pageCount > 0 && web.pageIndex == 0) || web.fraction <= 0.0) return 0
-		val anchor = web.textAnchor() ?: return null
-		return htmlTextMaps.get(web.chapter)?.nativeOffset(anchor)
+		if (web.pageCount > 0 && web.pageIndex == 0) return 0
+		val anchor = web.textAnchor()
+		if (anchor != null) {
+			val offset = htmlTextMaps.get(web.chapter)?.nativeOffset(anchor)
+			if (offset != null) return offset
+		}
+		return if (web.fraction <= 0.0) 0 else null
 	}
 
 	private fun htmlReaderState(web: PublisherHtmlView): ReaderState? {
@@ -1562,11 +1568,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			val offset = ReaderState.decodeEpubOffset(state.scroll)
 			val locator = currentLocator().clamped()
 			lastLocator = locator
-			// Avoid replacing an exact scroll anchor with a fractional sample while
-			// the next throttled text lookup is pending in the same chapter.
-			val old = viewModel.getCurrentState()
-			if (offset == null && web.pageCount == 0 && old != null && old.chapterId == state.chapterId &&
-				ReaderState.decodeEpubOffset(old.scroll) != null) return
 			viewModel.onEpubProgressChanged(state.chapterId, offset ?: locator.offset,
 				(web.fraction * 1000).roundToInt(), web.pageIndex, web.pageCount, exactOffset = offset != null, navigationVersion = htmlNavigationVersion)
 			return
@@ -1584,7 +1585,11 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	override fun getCurrentState(): ReaderState? {
 		if (chapters.isEmpty()) return null
-		publisherHtmlView?.let { return htmlReaderState(it) ?: viewModel.getCurrentState() }
+		publisherHtmlView?.let { web ->
+			val state = htmlReaderState(web) ?: viewModel.getCurrentState()
+			if (state != null) android.util.Log.d("HtmlReaderStartup", "save chapter=${state.chapterId} page=${state.page} scroll=${state.scroll} fraction=${web.fraction}")
+			return state
+		}
 		if (wantsHtml() && verticalView == null && pagerView == null) return viewModel.getCurrentState()
 		val locator = currentLocator().clamped()
 		val chapter = chapters[locator.chapter]

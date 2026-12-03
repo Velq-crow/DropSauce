@@ -151,7 +151,6 @@ internal class PublisherHtmlView(
 	}
 
 	private fun key(uri: Uri) = uri.host.orEmpty() + uri.path.orEmpty()
-	private fun extent() = if (paged) width else height
 	private fun maxScroll() = if (paged) {
 		(computeHorizontalScrollRange() - width).coerceAtLeast(0)
 	} else {
@@ -215,23 +214,20 @@ internal class PublisherHtmlView(
 	}
 
 	fun configure(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean) {
+		val changed = css != style || paged != paginated || rtl != rightToLeft || bionic != boldPrefixes || scrollBackground != background
+		if (!changed) return
 		val old = fraction
 		val oldPosition = precisePosition()
 		val oldContinuous = continuous
 		val oldChapter = visibleChapter
 		setBackgroundColor(background)
 		scrollBackground = background
-		val changed = css != style || paged != paginated || rtl != rightToLeft || bionic != boldPrefixes
-		if (changed) {
-			cancelChapterTransition()
-			cancelPageAnimation()
-		}
+		cancelChapterTransition()
+		cancelPageAnimation()
 		css = style
 		paged = paginated
 		rtl = rightToLeft
 		bionic = boldPrefixes
-		isHorizontalScrollBarEnabled = false
-		isVerticalScrollBarEnabled = false
 		overScrollMode = if (paged) OVER_SCROLL_NEVER else defaultOverscrollMode
 		if (oldChapter >= 0 && oldContinuous != continuous) {
 			revision++
@@ -242,10 +238,10 @@ internal class PublisherHtmlView(
 			scrollHostInitializing = false
 			visibleChapter = -1
 			openVisible(oldChapter, old, saved = oldPosition)
-		} else if (changed && continuous && scrollHostLoaded) {
+		} else if (continuous && scrollHostLoaded) {
 			val color = colorCss(background)
 			evaluateJavascript("window.dsReader?.style(" + JSONObject.quote(css) + "," + JSONObject.quote(color) + "," + bionic + ")") { queueSnapshot() }
-		} else if (changed && documentReady) {
+		} else if (documentReady) {
 			restorePosition = oldPosition ?: restorePosition
 			applyStyle(old)
 		}
@@ -287,6 +283,10 @@ internal class PublisherHtmlView(
 		if (scrollHostInitializing) return
 		scrollHostInitializing = true
 		val ticket = revision
+		val initialSeek = scrollSeekGeneration
+		val initialStyle = css
+		val initialBackground = scrollBackground
+		val initialBionic = bionic
 		val script = PUBLISHER_SCROLL_SCRIPT + "\nwindow.dsReader.init(" + scrollUrls + "," + scrollTitles + "," + visibleChapter + "," +
 			scrollFraction + "," + JSONObject.quote(css) + "," + JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + "," + restoreJson(restorePosition, false) + "); true;"
 		evaluateJavascript(script) { result ->
@@ -295,6 +295,10 @@ internal class PublisherHtmlView(
 			if (result != "true") { fallbackToSingleChapter(); return@evaluateJavascript }
 			scrollHostLoaded = true
 			scrollHostOpening = false
+			if (initialSeek == scrollSeekGeneration && initialStyle == css && initialBackground == scrollBackground && initialBionic == bionic) {
+				queueSnapshot()
+				return@evaluateJavascript
+			}
 			evaluateJavascript("window.dsReader.style(" + JSONObject.quote(css) + "," +
 				JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + ");window.dsReader.seek($visibleChapter,$scrollFraction,${restoreJson(restorePosition, false)});") {
 				queueSnapshot()
@@ -495,10 +499,7 @@ internal class PublisherHtmlView(
 			}
 			// Wait for Chromium's new layout to reach the compositor before
 			// querying the horizontal range. No fixed delay on ordinary page turns.
-			var completed = false
 			fun finish() {
-				if (completed || disposed || revision != ticket) return
-				completed = true
 				ready = true
 				val page = if (savedPosition?.paged == true && savedPosition.layout == layoutKey()) savedPosition.coordinate.roundToInt()
 				else anchorTarget?.optInt("page", -1)?.takeIf { it >= 0 }
@@ -508,12 +509,7 @@ internal class PublisherHtmlView(
 				revealInitialPosition()
 				revealChapterWhenDrawn()
 			}
-			postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
-				override fun onComplete(requestId: Long) = finish()
-			})
-			// Some WebViews defer visual callbacks until another invalidation.
-			postDelayed({ finish() }, 160L)
-			invalidate()
+			afterVisualState(ticket, 160L, ::finish)
 		}
 	}
 
@@ -533,10 +529,21 @@ internal class PublisherHtmlView(
 			}
 		}
 		// Wait for the incoming first/last page to reach the compositor after seek.
+		afterVisualState(ticket, 200L, ::reveal)
+	}
+
+	private fun afterVisualState(ticket: Int, timeout: Long, action: () -> Unit) {
+		var completed = false
+		fun finish() {
+			if (completed || disposed || ticket != revision) return
+			completed = true
+			action()
+		}
 		postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
-			override fun onComplete(requestId: Long) = reveal()
+			override fun onComplete(requestId: Long) = finish()
 		})
-		postDelayed({ reveal() }, 200L)
+		// Some WebViews defer visual callbacks until another invalidation.
+		postDelayed({ finish() }, timeout)
 		invalidate()
 	}
 
@@ -617,18 +624,15 @@ internal class PublisherHtmlView(
 
 	fun scrollPixels(delta: Int): Boolean {
 		if (!ready || paged || delta == 0) return false
-		if (continuous) {
-			if (!canScrollVertically(if (delta > 0) 1 else -1)) { queueSnapshot(); return false }
+		val direction = if (delta > 0) 1 else -1
+		if (canScrollVertically(direction)) {
 			scrollBy(0, delta)
 			return true
 		}
-		if (!canScrollVertically(if (delta > 0) 1 else -1)) {
-			val target = visibleChapter + if (delta > 0) 1 else -1
-			if (target !in urls.indices) return false
-			openVisible(target, if (delta > 0) 0.0 else 1.0)
-			return true
-		}
-		scrollBy(0, delta)
+		if (continuous) { queueSnapshot(); return false }
+		val target = visibleChapter + direction
+		if (target !in urls.indices) return false
+		openVisible(target, if (delta > 0) 0.0 else 1.0)
 		return true
 	}
 

@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import androidx.annotation.CallSuper
 import androidx.appcompat.view.ActionMode
 import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.AsyncListDiffer
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
@@ -77,6 +78,7 @@ abstract class MangaListFragment :
 
 	protected var listAdapter: MangaListAdapter? = null
 		private set
+	private var listModeListener: AsyncListDiffer.ListListener<ListModel>? = null
 	private var paginationListener: PaginationScrollListener? = null
 	protected var selectionController: ListSelectionController? = null
 		private set
@@ -105,7 +107,14 @@ abstract class MangaListFragment :
 		super.onViewBindingCreated(binding, savedInstanceState)
 		listAdapter = onCreateAdapter().also { adapter ->
 			// Swap the layout together with the remapped rows, never before them (see layoutModeOf).
-			adapter.addListListener { _, current -> applyListMode(layoutModeOf(current, viewModel.listMode.value)) }
+			val listener = AsyncListDiffer.ListListener<ListModel> { _, current ->
+				// A background diff can finish after this adapter's view has been destroyed.
+				if (listAdapter === adapter && viewBinding != null) {
+					applyListMode(layoutModeOf(current, viewModel.listMode.value))
+				}
+			}
+			listModeListener = listener
+			adapter.addListListener(listener)
 		}
 		spanResolver = GridSpanResolver(binding.root.resources)
 		selectionController = ListSelectionController(
@@ -164,6 +173,8 @@ abstract class MangaListFragment :
 	}
 
 	override fun onDestroyView() {
+		listModeListener?.let { listAdapter?.removeListListener(it) }
+		listModeListener = null
 		listAdapter = null
 		paginationListener = null
 		selectionController = null
@@ -282,10 +293,11 @@ abstract class MangaListFragment :
 	}
 
 	private fun applyListMode(mode: ListMode) {
+		val recycler = viewBinding?.recyclerView ?: return
 		if (mode == appliedListMode) return
 		appliedListMode = mode
 		spanSizeLookup.invalidateCache()
-		with(requireViewBinding().recyclerView) {
+		with(recycler) {
 			removeOnLayoutChangeListener(spanResolver)
 			if (mode == ListMode.GRID || mode == ListMode.COVER_ONLY) {
 				// Align the rounded cut with the outer covers: list padding + the item's own margin.

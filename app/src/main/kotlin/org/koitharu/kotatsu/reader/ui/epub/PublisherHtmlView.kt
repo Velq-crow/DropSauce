@@ -30,6 +30,8 @@ internal class PublisherHtmlView(
 	private val scrollUrls = JSONArray(urls.map { it.toString() }).toString()
 	private var scrollHostLoaded = false
 	private var scrollHostOpening = false
+	private var scrollHostInitializing = false
+	private var continuousDisabled = false
 	private var scrollFraction = 0.0
 	private var snapshotQueued = false
 	private var snapshotInFlight = false
@@ -37,7 +39,7 @@ internal class PublisherHtmlView(
 	private var scrollSeekPending = false
 	private var scrollSeekGeneration = 0
 	private var snapshotRetries = 0
-	private val continuous get() = !paged && singleArchive && scrollUrl != null
+	private val continuous get() = !paged && singleArchive && scrollUrl != null && !continuousDisabled
 	var chapter: Int = -1
 		private set
 	private var ready = false
@@ -156,6 +158,7 @@ internal class PublisherHtmlView(
 			documentReady = false
 			scrollHostLoaded = false
 			scrollHostOpening = false
+			scrollHostInitializing = false
 			chapter = -1
 			open(oldChapter, old)
 		} else if (changed && continuous && scrollHostLoaded) {
@@ -181,15 +184,23 @@ internal class PublisherHtmlView(
 			scrollHostOpening = true
 			revision++
 			loadUrl(scrollUrl.toString())
+			val ticket = revision
+			postDelayed({
+				if (!disposed && continuous && revision == ticket && !scrollHostLoaded) fallbackToSingleChapter()
+			}, 10000L)
 		}
 	}
 
 	private fun initializeScrollHost() {
+		if (scrollHostInitializing) return
+		scrollHostInitializing = true
 		val ticket = revision
 		val script = PUBLISHER_SCROLL_SCRIPT + "\nwindow.dsReader.init(" + scrollUrls + "," + chapter + "," +
-			scrollFraction + "," + JSONObject.quote(css) + "," + JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + ");"
-		evaluateJavascript(script) {
+			scrollFraction + "," + JSONObject.quote(css) + "," + JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + "); true;"
+		evaluateJavascript(script) { result ->
 			if (disposed || ticket != revision || !continuous) return@evaluateJavascript
+			scrollHostInitializing = false
+			if (result != "true") { fallbackToSingleChapter(); return@evaluateJavascript }
 			scrollHostLoaded = true
 			scrollHostOpening = false
 			evaluateJavascript("window.dsReader.style(" + JSONObject.quote(css) + "," +
@@ -231,9 +242,27 @@ internal class PublisherHtmlView(
 				}
 				val repeat = snapshotAgain || scrollSeekPending || !ready || result?.optBoolean("ready") != true
 				snapshotAgain = false
-				if (repeat && snapshotRetries++ < 120) queueSnapshot()
+				if (repeat) {
+					if (snapshotRetries++ < 120) queueSnapshot()
+					else if (scrollSeekPending && !ready) fallbackToSingleChapter()
+				}
 			}
 		}, 65L)
+	}
+
+	// A failed sandbox/renderer initialization must not leave a book blank. Older WebViews
+	// retain the previous single-chapter renderer for this reader session.
+	private fun fallbackToSingleChapter() {
+		if (!continuous || disposed || chapter !in urls.indices) return
+		val index = chapter
+		val position = scrollFraction
+		continuousDisabled = true
+		scrollHostLoaded = false
+		scrollHostOpening = false
+		scrollHostInitializing = false
+		scrollSeekPending = false
+		chapter = -1
+		open(index, position)
 	}
 
 	private fun applyStyle(position: Double) {

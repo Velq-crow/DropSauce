@@ -37,7 +37,6 @@ internal const val PUBLISHER_READING_ENHANCEMENTS_SCRIPT = """
   if(!beginning.some(e=>/[\p{L}\p{N}]/u.test(text(e))))return;
   const heading=doc.createElementNS(ns,'h2');
   heading.setAttribute('data-dropsauce-chapter-heading','true');
-  heading.setAttribute('aria-hidden','true');
   heading.textContent=title;
   root.insertBefore(heading,root.firstChild);
 })

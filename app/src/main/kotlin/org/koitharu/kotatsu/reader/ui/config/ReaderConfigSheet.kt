@@ -375,6 +375,7 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
 	@Composable
 	private fun EpubConfigContent(bottomPadding: Dp) {
 		val customFontName = remember(customFontUiRevision) { settings.epubCustomFontName }
+		var htmlRendererEnabled by remember { mutableStateOf(settings.isEpubHtmlRendererEnabled) }
 		var publisherStyleEnabled by remember { mutableStateOf(settings.isEpubPublisherStyleEnabled) }
 		var bionicReadingEnabled by remember { mutableStateOf(settings.isEpubBionicReadingEnabled) }
 		var tapGesturesEnabled by remember { mutableStateOf(settings.isEpubPagedTapGesturesEnabled) }

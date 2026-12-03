@@ -56,6 +56,7 @@ internal class PublisherNativeTextMap(text: CharSequence) {
 			}
 			if (match in offsets.indices) return offsets[match]
 		}
-		return offsets[expected]
+		// No reliable textual match: let history retain the page/fraction fallback.
+		return null
 	}
 }

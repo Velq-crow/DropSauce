@@ -70,6 +70,7 @@ import coil3.ImageLoader
 import coil3.request.ImageRequest
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1556,7 +1557,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (!web.hasStablePosition || htmlNavigationVersion != viewModel.epubNavigationVersion || htmlNavigationPending) return
 			val state = htmlReaderState(web) ?: return
 			val offset = ReaderState.decodeEpubOffset(state.scroll)
-			val locator = currentLocator().clamped()
+			val locator = Locator(web.chapter, offset ?: ((locatorLength(web.chapter) - 1).coerceAtLeast(0) * web.fraction).roundToInt()).clamped()
 			lastLocator = locator
 			// Avoid replacing an exact scroll anchor with a fractional sample while
 			// the next throttled text lookup is pending in the same chapter.
@@ -1631,19 +1632,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		lastLocator = locator.clamped()
 		publisherHtmlView?.let { web ->
 			val target = lastLocator
-			if (htmlTextMaps.get(target.chapter) == null) {
-				htmlNavigationPending = true
+			htmlNavigationPending = true
+			if (htmlTextMaps.get(target.chapter) != null) openHtml(web, target)
+			else {
 				val version = viewModel.epubNavigationVersion
 				viewLifecycleOwner.lifecycleScope.launch {
 					withContext(Dispatchers.IO) { ensureHtmlTextLength(target.chapter) }
-					if (publisherHtmlView === web && lastLocator == target && version == viewModel.epubNavigationVersion) {
-						htmlNavigationPending = true
-						web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target))
-					}
+					if (publisherHtmlView === web && lastLocator == target && version == viewModel.epubNavigationVersion) openHtml(web, target)
 				}
-			} else {
-				htmlNavigationPending = true
-				web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target))
 			}
 			return
 		}
@@ -1714,6 +1710,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			anchor?.index ?: -1, 0.0, htmlFraction(locator), anchor?.quote.orEmpty())
 	}
 
+	private fun openHtml(web: PublisherHtmlView, locator: Locator, saved: PublisherReadingPosition? = null) {
+		htmlNavigationPending = true
+		val position = saved ?: htmlRestorePosition(locator)
+		web.open(locator.chapter, position.fraction, position)
+	}
+
 	private fun renderHtml(container: FrameLayout, locator: Locator, saved: PublisherReadingPosition? = null) {
 		if (publisherHtmlView == null && saved == null && htmlTextMaps.get(locator.chapter) == null) {
 			if (htmlSwitchJob?.isActive == true) return
@@ -1753,14 +1755,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			publisherHtmlView = web
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
 			updateHtmlStyle()
-			htmlNavigationPending = true
-			web.open(locator.chapter, saved?.fraction ?: htmlFraction(locator), saved ?: htmlRestorePosition(locator))
+			openHtml(web, locator, saved)
 		} else {
 			val web = publisherHtmlView ?: return
-			if (saved != null || web.chapter != locator.chapter || currentLocator() != locator) {
-				htmlNavigationPending = true
-				web.open(locator.chapter, saved?.fraction ?: htmlFraction(locator), saved ?: htmlRestorePosition(locator))
-			}
+			if (saved != null || web.chapter != locator.chapter || currentLocator() != locator) openHtml(web, locator, saved)
 		}
 	}
 
@@ -1776,9 +1774,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			htmlProgressJob = viewLifecycleOwner.lifecycleScope.launch {
 				withContext(Dispatchers.IO) { ensureHtmlTextLength(index) }
 				if (publisherHtmlView === web && web.chapter == index) notifyProgress()
-				// Match the visual prefetch window; only cache text lengths, not decoded images.
-				for (neighbour in listOf(index + 1, index - 1, index + 2)) {
-					withContext(Dispatchers.IO) { ensureHtmlTextLength(neighbour) }
+				// Prefetch mappings in one IO dispatch, without decoding images.
+				withContext(Dispatchers.IO) {
+					for (neighbour in listOf(index + 1, index - 1, index + 2)) {
+						kotlinx.coroutines.currentCoroutineContext().ensureActive()
+						ensureHtmlTextLength(neighbour)
+					}
 				}
 			}
 		}

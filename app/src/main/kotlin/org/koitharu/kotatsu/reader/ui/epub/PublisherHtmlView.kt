@@ -44,6 +44,15 @@ internal class PublisherHtmlView(
 	private var scrollHostInitializing = false
 	private var continuousDisabled = false
 	private var scrollFraction = 0.0
+	private var restorePosition: PublisherReadingPosition? = null
+	private var capturedPosition: PublisherReadingPosition? = null
+	private var capturedChapter = -1
+	private var scrollOrigin = 0.0
+	private var scrollCssWidth = 0.0
+	private var scrollChapterHeight = 0.0
+	private var lastAnchorCapture = 0L
+	private var anchorGeneration = 0
+	private fun layoutKey() = "${width}x${height}:${resources.displayMetrics.density}:${css.hashCode()}:$bionic:$rtl"
 	private var snapshotQueued = false
 	private var snapshotInFlight = false
 	private var snapshotAgain = false
@@ -148,21 +157,23 @@ internal class PublisherHtmlView(
 	} else 0
 	val pageIndex: Int get() = if (pageCount > 0) settledPage.coerceIn(0, pageCount - 1) else 0
 
-	fun open(index: Int, position: Double) {
+	fun open(index: Int, position: Double, saved: PublisherReadingPosition? = null) {
 		if (index < 0 || index > (originalChapterCount - 1)) return
 		val target = PublisherTocPages.targetIndex(originalIndices, index, chapter)
-		openVisible(target, if (originalIndices.getOrNull(target) == index) position else 0.0)
+		openVisible(target, if (originalIndices.getOrNull(target) == index) position else 0.0,
+			saved = saved.takeIf { originalIndices.getOrNull(target) == index })
 	}
 
-	private fun openVisible(index: Int, position: Double, animateBoundary: Boolean = false) {
+	private fun openVisible(index: Int, position: Double, animateBoundary: Boolean = false, saved: PublisherReadingPosition? = null) {
 		if (disposed || index !in urls.indices) return
 		val target = position.coerceIn(0.0, 1.0)
+		restorePosition = saved
 		if (continuous) {
-			openContinuous(index, target)
+			openContinuous(index, target, saved)
 			return
 		}
 		if (visibleChapter == index) {
-			if (ready) seek(target) else pending = target
+			if (ready && saved != null) applyStyle(target) else if (ready) seek(target) else pending = target
 			return
 		}
 		cancelChapterTransition()
@@ -193,6 +204,7 @@ internal class PublisherHtmlView(
 
 	fun configure(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean) {
 		val old = fraction
+		val oldPosition = precisePosition()
 		val oldContinuous = continuous
 		val oldChapter = visibleChapter
 		setBackgroundColor(background)
@@ -217,17 +229,21 @@ internal class PublisherHtmlView(
 			scrollHostOpening = false
 			scrollHostInitializing = false
 			visibleChapter = -1
-			openVisible(oldChapter, old)
+			openVisible(oldChapter, old, saved = oldPosition)
 		} else if (changed && continuous && scrollHostLoaded) {
 			val color = colorCss(background)
 			evaluateJavascript("window.dsReader?.style(" + JSONObject.quote(css) + "," + JSONObject.quote(color) + "," + bionic + ")") { queueSnapshot() }
-		} else if (changed && documentReady) applyStyle(old)
+		} else if (changed && documentReady) {
+			restorePosition = oldPosition ?: restorePosition
+			applyStyle(old)
+		}
 	}
 
 	private fun colorCss(color: Int) = "#%06X".format(color and 0xFFFFFF)
 	private var scrollBackground = android.graphics.Color.WHITE
 
-	private fun openContinuous(index: Int, position: Double) {
+	private fun openContinuous(index: Int, position: Double, saved: PublisherReadingPosition? = null) {
+		restorePosition = saved
 		visibleChapter = index
 		scrollFraction = position
 		pending = position
@@ -236,7 +252,7 @@ internal class PublisherHtmlView(
 		snapshotRetries = 0
 		ready = false
 		if (scrollHostLoaded) {
-			evaluateJavascript("window.dsReader?.seek($index,$position)") { queueSnapshot() }
+			evaluateJavascript("window.dsReader?.seek($index,$position,${restoreJson(saved, false)})") { queueSnapshot() }
 		} else if (!scrollHostOpening) {
 			scrollHostOpening = true
 			revision++
@@ -253,7 +269,7 @@ internal class PublisherHtmlView(
 		scrollHostInitializing = true
 		val ticket = revision
 		val script = PUBLISHER_SCROLL_SCRIPT + "\nwindow.dsReader.init(" + scrollUrls + "," + scrollTitles + "," + visibleChapter + "," +
-			scrollFraction + "," + JSONObject.quote(css) + "," + JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + "); true;"
+			scrollFraction + "," + JSONObject.quote(css) + "," + JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + "," + restoreJson(restorePosition, false) + "); true;"
 		evaluateJavascript(script) { result ->
 			if (disposed || ticket != revision || !continuous) return@evaluateJavascript
 			scrollHostInitializing = false
@@ -261,7 +277,7 @@ internal class PublisherHtmlView(
 			scrollHostLoaded = true
 			scrollHostOpening = false
 			evaluateJavascript("window.dsReader.style(" + JSONObject.quote(css) + "," +
-				JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + ");window.dsReader.seek($visibleChapter,$scrollFraction);") {
+				JSONObject.quote(colorCss(scrollBackground)) + "," + bionic + ");window.dsReader.seek($visibleChapter,$scrollFraction,${restoreJson(restorePosition, false)});") {
 				queueSnapshot()
 			}
 		}
@@ -281,7 +297,9 @@ internal class PublisherHtmlView(
 			snapshotInFlight = true
 			val ticket = revision
 			val seekTicket = scrollSeekGeneration
-			evaluateJavascript("window.dsReader?.snapshot()") { json ->
+			val withAnchor = android.os.SystemClock.uptimeMillis() - lastAnchorCapture >= 350L || scrollSeekPending
+			if (withAnchor) lastAnchorCapture = android.os.SystemClock.uptimeMillis()
+			evaluateJavascript("window.dsReader?.snapshot($withAnchor)") { json ->
 				snapshotInFlight = false
 				if (disposed || !continuous || ticket != revision) return@evaluateJavascript
 				if (seekTicket != scrollSeekGeneration) { queueSnapshot(); return@evaluateJavascript }
@@ -291,6 +309,15 @@ internal class PublisherHtmlView(
 					if (!scrollSeekPending || index == visibleChapter) {
 						visibleChapter = index
 						scrollFraction = result.optDouble("fraction", 0.0).coerceIn(0.0, 1.0)
+						scrollOrigin = result.optDouble("origin", 0.0)
+						scrollCssWidth = result.optDouble("viewportWidth", 0.0)
+						scrollChapterHeight = result.optDouble("chapterHeight", 0.0)
+						val coordinate = result.optDouble("coordinate", 0.0)
+						val old = capturedPosition?.takeIf { capturedChapter == index && it.layout == layoutKey() && abs(it.coordinate - coordinate) < 3 }
+						capturedPosition = PublisherReadingPosition(false, layoutKey(), coordinate,
+							result.optInt("anchor", old?.anchor ?: -1), result.optDouble("inset", old?.inset ?: 0.0), scrollFraction)
+						capturedChapter = index
+						restorePosition = null
 						scrollSeekPending = false
 						snapshotRetries = 0
 						ready = true
@@ -319,7 +346,44 @@ internal class PublisherHtmlView(
 		scrollHostInitializing = false
 		scrollSeekPending = false
 		visibleChapter = -1
-		openVisible(index, position)
+		openVisible(index, position, saved = restorePosition)
+	}
+
+	private fun restoreJson(saved: PublisherReadingPosition?, forPages: Boolean): String = saved?.json()
+		?.put("exact", saved.paged == forPages && saved.layout == layoutKey())?.toString() ?: "null"
+
+	/** Current precise location; use synchronous page/scroll coordinates even if a JS callback is pending. */
+	fun precisePosition(): PublisherReadingPosition? {
+		if (!ready) return restorePosition
+		if (visibleChapter !in urls.indices) return null
+		val cached = capturedPosition?.takeIf { capturedChapter == visibleChapter && it.layout == layoutKey() && it.paged == paged }
+		if (paged) return PublisherReadingPosition(true, layoutKey(), pageIndex.toDouble(),
+			cached?.takeIf { it.coordinate == pageIndex.toDouble() }?.anchor ?: -1, 0.0, fraction)
+		if (continuous) {
+			if (cached == null || scrollCssWidth <= 0 || width <= 0) return null
+			val y = scrollY.toDouble() * scrollCssWidth / width - scrollOrigin
+			if (y < -2 || y >= scrollChapterHeight) return cached
+			val coordinate = y.coerceAtLeast(0.0)
+			return cached.copy(coordinate = coordinate, anchor = if (abs(coordinate - cached.coordinate) < 3) cached.anchor else -1)
+		}
+		val coordinate = scrollY / resources.displayMetrics.density.toDouble()
+		return PublisherReadingPosition(false, layoutKey(), coordinate, cached?.anchor ?: -1, cached?.inset ?: 0.0, fraction)
+	}
+
+	private fun capturePageAnchor() {
+		if (!paged || !ready || disposed) return
+		val ticket = revision
+		val generation = ++anchorGeneration
+		val index = visibleChapter
+		val page = pageIndex
+		val layout = layoutKey()
+		evaluateJavascript("(function(){const p=$PUBLISHER_TEXT_POSITION_SCRIPT;return p.capture(document,0,0,innerWidth,innerHeight,true);})()") { json ->
+			if (disposed || revision != ticket || generation != anchorGeneration || index != visibleChapter || page != pageIndex) return@evaluateJavascript
+			val value = runCatching { JSONObject(json) }.getOrNull() ?: return@evaluateJavascript
+			capturedPosition = PublisherReadingPosition(true, layout, page.toDouble(), value.optInt("anchor", -1), value.optDouble("inset", 0.0), fraction)
+			capturedChapter = index
+			onProgress()
+		}
 	}
 
 	private fun applyStyle(position: Double) {
@@ -330,6 +394,8 @@ internal class PublisherHtmlView(
 		val styleText = JSONObject.quote(css)
 		val titleText = JSONObject.quote(chapterTitles.getOrNull(visibleChapter).orEmpty())
 		val pageEndScript = PUBLISHER_PAGE_END_SCRIPT
+		val savedPosition = restorePosition
+		val savedJson = restoreJson(savedPosition, paged)
 		val script = """
 			(function(){
 				const ns='http://www.w3.org/1999/xhtml';
@@ -368,15 +434,24 @@ internal class PublisherHtmlView(
 					}
 				}
 				$pageEndScript($paged);
+				const saved=$savedJson;
+				if(saved&&!saved.exact&&saved.anchor>=0){
+					const p=$PUBLISHER_TEXT_POSITION_SCRIPT,point=p.locate(document,saved.anchor);
+					if(point)return {page:Math.floor((point.x+window.scrollX+1)/window.innerWidth),y:point.y+window.scrollY-saved.inset};
+				}
+				return null;
 			})()
 		""".trimIndent()
-		evaluateJavascript(script) {
+		evaluateJavascript(script) { json ->
 			if (disposed || revision != ticket) return@evaluateJavascript
+			val anchorTarget = runCatching { JSONObject(json) }.getOrNull()
 			if (!paged) {
 				postDelayed({
 					if (!disposed && revision == ticket) {
 						ready = true
-						seek(pending)
+						val y = if (savedPosition?.paged == false && savedPosition.layout == layoutKey()) savedPosition.coordinate else anchorTarget?.optDouble("y", Double.NaN)
+						restorePosition = null
+						if (y != null && y.isFinite()) scrollTo(0, (y * resources.displayMetrics.density).roundToInt().coerceIn(0, maxScroll())) else seek(pending)
 						onProgress()
 					}
 				}, 100L)
@@ -389,7 +464,9 @@ internal class PublisherHtmlView(
 				if (completed || disposed || revision != ticket) return
 				completed = true
 				ready = true
-				seek(pending)
+				val page = if (savedPosition?.paged == true && savedPosition.layout == layoutKey()) savedPosition.coordinate.roundToInt() else anchorTarget?.optInt("page", -1)?.takeIf { it >= 0 }
+				restorePosition = null
+				if (page != null) settlePage(page, false) else seek(pending)
 				revealChapterWhenDrawn()
 			}
 			postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
@@ -444,6 +521,7 @@ internal class PublisherHtmlView(
 		if (!animate || !animatePages() || scrollX == target) {
 			scrollTo(target, 0)
 			onProgress()
+			capturePageAnchor()
 			return
 		}
 		val animator = ValueAnimator.ofInt(scrollX, target).apply {
@@ -456,6 +534,7 @@ internal class PublisherHtmlView(
 					pageAnimation = null
 					scrollTo(target, 0)
 					onProgress()
+					capturePageAnchor()
 				}
 			})
 		}
@@ -545,13 +624,17 @@ internal class PublisherHtmlView(
 
 	override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
 		val position = if (paged && ready) pending else fraction
+		val exact = precisePosition()
 		super.onSizeChanged(w, h, oldw, oldh)
 		if (!paged || !documentReady || disposed || w <= 0 || h <= 0 || (w == oldw && h == oldh)) return
 		cancelChapterTransition()
 		val generation = ++pageResizeGeneration
 		val ticket = revision
 		postDelayed({
-			if (!disposed && paged && documentReady && ticket == revision && pageResizeGeneration == generation) applyStyle(position)
+			if (!disposed && paged && documentReady && ticket == revision && pageResizeGeneration == generation) {
+				restorePosition = exact ?: restorePosition
+				applyStyle(position)
+			}
 		}, 80L)
 	}
 

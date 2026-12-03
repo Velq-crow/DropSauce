@@ -191,7 +191,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
        try{const point=textPosition.locate(f.contentDocument,saved.anchor);if(point)coordinate=point.y-(saved.inset||0);}catch(e){}
      }
    }
-   scrollY(top(f)+Math.max(0,Math.min(h-1,coordinate)));
+   scrollY(top(f)+Math.max(0,Math.min(i===urls.length-1?h:h-1,coordinate)));
    windowFor(i);
  }
  function style(s,background,bold){
@@ -203,12 +203,13 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  }
  function snapshot(withAnchor=false){
    if(target)return {chapter:target.index,fraction:target.fraction,ready:false};
-   const p=position(withAnchor);
+   const p=position();
    if(p.chapter>=0&&p.chapter!==active){active=p.chapter;windowFor(active);}
    // A run of very short chapters may fit within one viewport. Extend the
    // forward buffer as needed, but do not grow it without a limit.
    if(active>=0)extendAhead();
-   return p;
+   // Window eviction can move the iframe origin; sample after all adjustments.
+   return position(withAnchor);
  }
  window.addEventListener('resize',()=>{
    if(lastHeight===window.innerHeight)return;

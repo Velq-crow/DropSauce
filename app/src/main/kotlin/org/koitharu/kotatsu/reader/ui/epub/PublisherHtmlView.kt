@@ -82,6 +82,8 @@ internal class PublisherHtmlView(
 
 	init {
 		setTag(R.id.tag_epub_selectable_text, true)
+		isHorizontalScrollBarEnabled = false
+		isVerticalScrollBarEnabled = false
 		settings.apply {
 			// Only app-generated evaluateJavascript calls run; the resource provider's CSP
 			// forbids all book scripts, frames, forms and network connections. No JS bridge.
@@ -204,8 +206,8 @@ internal class PublisherHtmlView(
 		paged = paginated
 		rtl = rightToLeft
 		bionic = boldPrefixes
-		isHorizontalScrollBarEnabled = !paged
-		isVerticalScrollBarEnabled = !paged
+		isHorizontalScrollBarEnabled = false
+		isVerticalScrollBarEnabled = false
 		overScrollMode = if (paged) OVER_SCROLL_NEVER else defaultOverscrollMode
 		if (oldChapter >= 0 && oldContinuous != continuous) {
 			revision++

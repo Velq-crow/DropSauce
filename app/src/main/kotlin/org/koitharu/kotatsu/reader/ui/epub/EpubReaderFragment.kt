@@ -155,6 +155,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private var chapters: List<NativeChapter> = emptyList()
 	private var publisherHtmlView: PublisherHtmlView? = null
+	private val positionStore by lazy { PublisherPositionStore(requireContext()) }
+	private val mayPersistHtmlPosition get() = viewModel.isIncognitoMode.value == false && !viewModel.isPeekMode.value
 	private var htmlLoadingChapter = -1
 	private var htmlProgressJob: Job? = null
 	private var htmlSwitchJob: Job? = null
@@ -216,10 +218,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				val web = publisherHtmlView ?: return@observe
 				if (chapters.none { it.isTableOfContents }) return@observe
 				val locator = currentLocator()
-				val fraction = web.fraction
+				val position = web.precisePosition()
 				destroyHtmlView()
-				renderMode(locator)
-				publisherHtmlView?.takeIf { it.chapter == locator.chapter }?.open(locator.chapter, fraction)
+				renderMode(locator, htmlPosition = position)
 			}
 		viewLifecycleOwner.lifecycleScope.launch {
 			settings.observeChanges().collect { key ->
@@ -529,6 +530,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				Locator(chapter, offset),
 				state.page.takeIf { isPagedMode },
 				centered = state.page == ReaderState.EPUB_PAGE_CENTERED,
+				htmlPosition = if (wantsHtml() && publisherHtmlView == null && state.page != ReaderState.EPUB_PAGE_CENTERED)
+					positionStore.read(manga.id, state) else null,
 			)
 		} finally {
 			setChapterLoading(false)
@@ -834,14 +837,15 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	/** [centered] only affects scroll mode: a page in paged mode is fixed, so it just lands on it. */
-	private fun renderMode(locator: Locator, pageInChapter: Int? = null, centered: Boolean = false) {
+	private fun renderMode(locator: Locator, pageInChapter: Int? = null, centered: Boolean = false,
+		htmlPosition: PublisherReadingPosition? = null) {
 		val container = viewBinding?.readerContainer ?: return
 		if (container.width == 0 || container.height == 0) {
-			container.post { renderMode(locator, pageInChapter, centered) }
+			container.post { renderMode(locator, pageInChapter, centered, htmlPosition) }
 			return
 		}
 		if (wantsHtml()) {
-			renderHtml(container, locator.clamped())
+			renderHtml(container, locator.clamped(), htmlPosition)
 			return
 		}
 		if (publisherHtmlView != null) {
@@ -1507,11 +1511,24 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}, PROGRESS_INTERVAL_MS)
 	}
 
+	private fun persistHtmlPosition(state: ReaderState, web: PublisherHtmlView?) {
+		if (!mayPersistHtmlPosition) return
+		val bookId = viewModel.getMangaOrNull()?.id ?: return
+		if (web != null) {
+			if (chapters.getOrNull(web.chapter)?.id != state.chapterId) return
+			web.precisePosition()?.let { positionStore.write(bookId, state, it) }
+		} else if (verticalView != null || pagerView != null) {
+			positionStore.clear(bookId)
+		}
+	}
+
 	private fun notifyProgress() {
 		if (chapters.isEmpty()) return
 		publisherHtmlView?.let { web ->
+			if (!web.hasStablePosition) return
 			val locator = currentLocator().clamped()
 			lastLocator = locator
+			persistHtmlPosition(ReaderState(chapters[locator.chapter].id, web.pageIndex, ReaderState.encodeEpubOffset(locator.offset)), web)
 			viewModel.onEpubProgressChanged(chapters[locator.chapter].id, locator.offset,
 				(web.fraction * 1000).roundToInt(), web.pageIndex, web.pageCount)
 			return
@@ -1524,11 +1541,13 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val firstChapterPage = if (pagerView != null) pages.indexOfFirst { it.chapter == locator.chapter }.coerceAtLeast(0) else 0
 		val page = globalPage - firstChapterPage
 		val pageCount = if (pagerView != null) pages.count { it.chapter == locator.chapter } else 0
+		persistHtmlPosition(ReaderState(chapter.id, page, ReaderState.encodeEpubOffset(locator.offset)), null)
 		viewModel.onEpubProgressChanged(chapter.id, locator.offset, chapterPm, page, pageCount)
 	}
 
 	override fun getCurrentState(): ReaderState? {
 		if (chapters.isEmpty()) return null
+		if (publisherHtmlView?.hasStablePosition == false) return viewModel.getCurrentState()
 		val locator = currentLocator().clamped()
 		val chapter = chapters[locator.chapter]
 		val firstChapterPage = pagerView?.let { pages.indexOfFirst { page -> page.chapter == locator.chapter } } ?: 0
@@ -1537,7 +1556,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			chapter.id,
 			page,
 			ReaderState.encodeEpubOffset(locator.offset),
-		)
+		).also { persistHtmlPosition(it, publisherHtmlView) }
 	}
 
 	override fun switchPageBy(delta: Int) {
@@ -1638,7 +1657,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun htmlFraction(locator: Locator): Double =
 		locator.offset.toDouble() / (locatorLength(locator.chapter) - 1).coerceAtLeast(1)
 
-	private fun renderHtml(container: FrameLayout, locator: Locator) {
+	private fun renderHtml(container: FrameLayout, locator: Locator, saved: PublisherReadingPosition? = null) {
 		if (publisherHtmlView == null) {
 			val local = chapters.map { chapter ->
 				val uri = chapter.url.toUri()
@@ -1664,11 +1683,11 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			publisherHtmlView = web
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
 			updateHtmlStyle()
-			web.open(locator.chapter, htmlFraction(locator))
+			web.open(locator.chapter, saved?.fraction ?: htmlFraction(locator), saved)
 		} else {
 			val web = publisherHtmlView ?: return
-			if (web.chapter != locator.chapter || currentLocator() != locator) {
-				web.open(locator.chapter, htmlFraction(locator))
+			if (saved != null || web.chapter != locator.chapter || currentLocator() != locator) {
+				web.open(locator.chapter, saved?.fraction ?: htmlFraction(locator), saved)
 			}
 		}
 	}

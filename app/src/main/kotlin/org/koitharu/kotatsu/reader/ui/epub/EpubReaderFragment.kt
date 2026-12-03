@@ -126,6 +126,7 @@ import java.util.UUID
 import java.util.zip.ZipFile
 import javax.inject.Inject
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 import com.google.android.material.R as materialR
 
 /**
@@ -153,8 +154,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	lateinit var tts: ReaderTts
 
 	private var chapters: List<NativeChapter> = emptyList()
-	private var publisherHtmlDialog: PublisherHtmlReaderDialog? = null
-	private var publisherHtmlChapter: Int? = null
+	private var publisherHtmlView: PublisherHtmlView? = null
+	private var htmlLoadingChapter = -1
+	private var htmlProgressJob: Job? = null
 	private val chapterDividerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 	private val chapterDividerDecoration = object : RecyclerView.ItemDecoration() {
 		override fun onDrawOver(canvas: Canvas, parent: RecyclerView, state: RecyclerView.State) {
@@ -206,6 +208,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	override fun onViewBindingCreated(binding: FragmentReaderEpubBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
 		binding.root.post(::updateTopClearances)
+		settings.observeAsFlow(AppSettings.KEY_EPUB_HTML_RENDERER) { isEpubHtmlRendererEnabled }
+			.observe(viewLifecycleOwner) { if (chapters.isNotEmpty()) renderMode(currentLocator()) }
+		viewModel.isHighlightPicking.observe(viewLifecycleOwner) { if (it) useNativeForTextTools() }
 		settings.observeAsFlow(AppSettings.KEY_EPUB_THEME) { epubTheme }
 			.observe(viewLifecycleOwner) {
 				animateColors()
@@ -216,7 +221,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		settings.observeAsFlow(AppSettings.KEY_EPUB_CUSTOM_TEXT_COLOR) { epubCustomTextColor }
 			.observe(viewLifecycleOwner) { if (settings.epubTheme == EPUB_THEME_CUSTOM) animateColors() }
 		settings.observeAsFlow(AppSettings.KEY_EPUB_CUSTOM_HIGHLIGHT_COLOR) { epubCustomHighlightColor }
-			.observe(viewLifecycleOwner) { if (settings.epubTheme == EPUB_THEME_CUSTOM) refreshHighlightColors() }
+			.observe(viewLifecycleOwner) { if (settings.epubTheme == EPUB_THEME_CUSTOM) { refreshHighlightColors(); updateHtmlStyle() } }
 		settings.observeAsFlow(AppSettings.KEY_EPUB_FONT_SIZE) { epubFontSize }
 			.observe(viewLifecycleOwner) { scheduleReflow() }
 		settings.observeAsFlow(AppSettings.KEY_EPUB_FONT_FAMILY) { epubFontFamily }
@@ -249,19 +254,21 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		settings.observeAsFlow(AppSettings.KEY_EPUB_RTL) { isEpubRtl }
 			.observe(viewLifecycleOwner) { switchReadingMode() }
 		settings.observeAsFlow(AppSettings.KEY_EPUB_CHAPTER_DIVIDER) { isEpubChapterDividerEnabled }
-			.observe(viewLifecycleOwner) { verticalView?.invalidate() }
+			.observe(viewLifecycleOwner) { verticalView?.invalidate(); updateHtmlStyle() }
 		tts.position.observe(viewLifecycleOwner) { onTtsPositionChanged(it) }
 		tts.chapterFinished.observe(viewLifecycleOwner) { onTtsChapterFinished(it) }
 	}
 
 	/** Starts speaking the current chapter from wherever the reader is right now. */
 	fun startTts() {
+		useNativeForTextTools()
 		val locator = currentLocator().clamped()
 		startTtsAt(locator.chapter, locator.offset)
 	}
 
 	/** While the TTS panel is open, a tap picks the paragraph to read from. */
 	fun setTtsPickMode(value: Boolean) {
+		if (value) useNativeForTextTools()
 		isTtsPickMode = value
 	}
 
@@ -392,9 +399,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	override fun onDestroyView() {
-		publisherHtmlDialog?.dismiss()
-		publisherHtmlDialog = null
-		publisherHtmlChapter = null
+		viewModel.saveCurrentState(getCurrentState())
+		destroyHtmlView()
 		ttsHighlightHost = null
 		viewBinding?.root?.removeCallbacks(rebuildRunnable)
 		highlightsJob?.cancel()
@@ -454,6 +460,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val first = manager?.findFirstVisibleItemPosition()?.takeIf { it >= 0 }
 		val childTop = first?.let(manager::findViewByPosition)?.top
 		scrollTopClipPx = height
+		publisherHtmlView?.let { web ->
+			(web.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+				params.topMargin = height
+				web.layoutParams = params
+			}
+		}
 		recycler?.setPadding(0, height, 0, 0)
 		if (first != null && childTop != null) {
 			manager.scrollToPositionWithOffset(first, childTop - height)
@@ -483,7 +495,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (chapters.isEmpty()) return
 			val chapter = chapters.indexOfFirst { it.id == state.chapterId }
 				.takeIf { it >= 0 } ?: return
-			withContext(Dispatchers.IO) { ensureChaptersLoaded(chapter.preloadRange()) }
+			withContext(Dispatchers.IO) {
+				if (wantsHtml()) ensureChapterLoaded(chapter) else ensureChaptersLoaded(chapter.preloadRange())
+			}
 			val offset = ReaderState.decodeEpubOffset(state.scroll)
 				?: (chapters[chapter].text.length.toLong() * state.scroll.coerceIn(0, 1000) / 1000).toInt()
 			renderMode(
@@ -653,6 +667,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun scheduleReflow() {
+		if (publisherHtmlView != null) { updateHtmlStyle(); return }
 		// settings observers fire once on subscribe, before the book is loaded; a reflow queued
 		// then would later render from an empty view and jump to the first page
 		if (chapters.isEmpty()) return
@@ -673,6 +688,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun animateColors() {
+		if (publisherHtmlView != null) { updateHtmlStyle(); return }
 		val container = viewBinding?.readerContainer ?: return
 		val targetBackground = backgroundColor
 		val targetForeground = foregroundColor
@@ -727,6 +743,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun refreshAlignment() {
+		if (publisherHtmlView != null) { updateHtmlStyle(); return }
 		fun update(recycler: RecyclerView?) {
 			if (recycler != null) for (index in 0 until recycler.childCount) {
 				(recycler.getChildAt(index) as? TextView)?.let(::applyTextAlignment)
@@ -737,6 +754,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun switchReadingMode() {
+		if (publisherHtmlView != null) { updateHtmlStyle(); return }
 		if (chapters.isEmpty()) return
 		val locator = currentLocator()
 		viewBinding?.root?.removeCallbacks(rebuildRunnable)
@@ -746,6 +764,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun refreshReader(locator: Locator) {
+		if (wantsHtml() || publisherHtmlView != null) { renderMode(locator); return }
 		if (isPagedMode) {
 			paginationKey = null
 			renderPaged(viewBinding?.readerContainer ?: return, locator)
@@ -764,6 +783,17 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (container.width == 0 || container.height == 0) {
 			container.post { renderMode(locator, pageInChapter, centered) }
 			return
+		}
+		if (wantsHtml()) {
+			renderHtml(container, locator.clamped())
+			return
+		}
+		if (publisherHtmlView != null) {
+			destroyHtmlView()
+			verticalView = null
+			pagerView = null
+			paginationKey = null
+			pageRange = null
 		}
 		val alreadyThere = currentLocator() == locator.clamped()
 		lastLocator = locator.clamped()
@@ -1340,6 +1370,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun currentLocator(): Locator {
+		publisherHtmlView?.let { web ->
+			val index = web.chapter.takeIf { it in chapters.indices } ?: return lastLocator.clamped()
+			return Locator(index, ((chapters[index].text.length - 1).coerceAtLeast(0) * web.fraction).roundToInt())
+		}
 		// mid-restore the views are not at the target position yet; trust the target instead
 		// so idle/pause saves and scheduled reflows never capture a transient page 0
 		if (restoring) return lastLocator.clamped()
@@ -1371,6 +1405,13 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun notifyProgress() {
 		if (chapters.isEmpty()) return
+		publisherHtmlView?.let { web ->
+			val locator = currentLocator().clamped()
+			lastLocator = locator
+			viewModel.onEpubProgressChanged(chapters[locator.chapter].id, locator.offset,
+				(web.fraction * 1000).roundToInt(), web.pageIndex, web.pageCount)
+			return
+		}
 		val locator = currentLocator().clamped()
 		lastLocator = locator
 		val chapter = chapters[locator.chapter]
@@ -1387,7 +1428,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val locator = currentLocator().clamped()
 		val chapter = chapters[locator.chapter]
 		val firstChapterPage = pagerView?.let { pages.indexOfFirst { page -> page.chapter == locator.chapter } } ?: 0
-		val page = pagerView?.currentItem?.minus(firstChapterPage)?.coerceAtLeast(0) ?: 0
+		val page = publisherHtmlView?.pageIndex ?: pagerView?.currentItem?.minus(firstChapterPage)?.coerceAtLeast(0) ?: 0
 		return ReaderState(
 			chapter.id,
 			page,
@@ -1396,6 +1437,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	override fun switchPageBy(delta: Int) {
+		publisherHtmlView?.let { it.step(delta); return }
 		pagerView?.let {
 			it.setCurrentItem((it.currentItem + delta).coerceIn(0, pages.lastIndex), isAnimationEnabled())
 			return
@@ -1404,6 +1446,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	override fun switchPageTo(position: Int, smooth: Boolean) {
+		publisherHtmlView?.let { web ->
+			val fraction = if (web.pageCount > 0) position.toDouble() / (web.pageCount - 1).coerceAtLeast(1) else position / 1000.0
+			web.seek(fraction); return
+		}
 		pagerView?.let {
 			val chapter = pages.getOrNull(it.currentItem)?.chapter ?: return
 			val first = pages.indexOfFirst { page -> page.chapter == chapter }.coerceAtLeast(0)
@@ -1417,6 +1463,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	override fun scrollBy(delta: Int, smooth: Boolean): Boolean {
+		publisherHtmlView?.let { return it.scrollPixels(delta) }
 		val recycler = verticalView ?: return false
 		if (!recycler.canScrollVertically(delta)) return false
 		if (smooth) recycler.smoothScrollBy(0, delta) else recycler.scrollBy(0, delta)
@@ -1425,6 +1472,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun goTo(locator: Locator, smooth: Boolean = false, centered: Boolean = false) {
 		lastLocator = locator.clamped()
+		publisherHtmlView?.let { web -> web.open(lastLocator.chapter, htmlFraction(lastLocator)); return }
 		if (pagerView != null) {
 			val page = pages.indexOfFirst { it.chapter == lastLocator.chapter && lastLocator.offset in it.start until it.end }
 			if (page >= 0) {
@@ -1479,28 +1527,132 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		viewBinding?.readerContainer?.zoomOut()
 	}
 
-	/** Experimental publisher-rendered mode; deliberately independent of native text locators. */
-	fun showPublisherHtml() {
-		if (publisherHtmlDialog != null) return
-		val local = chapters.mapNotNull { chapter ->
-			val uri = chapter.url.toUri()
-			val entry = uri.fragment
-			if (!uri.isZipUri() || entry.isNullOrBlank()) null else {
-				PublisherHtmlChapter(File(uri.schemeSpecificPart), entry, chapter.title)
+	private fun wantsHtml() = settings.isEpubHtmlRendererEnabled && chapters.isNotEmpty() &&
+		chapters.all { it.url.toUri().isZipUri() && !it.url.toUri().fragment.isNullOrBlank() }
+
+	private fun htmlFraction(locator: Locator): Double =
+		locator.offset.toDouble() / (chapters[locator.chapter].text.length - 1).coerceAtLeast(1)
+
+	private fun renderHtml(container: FrameLayout, locator: Locator) {
+		if (publisherHtmlView == null) {
+			val local = chapters.map { chapter ->
+				val uri = chapter.url.toUri()
+				PublisherHtmlChapter(File(uri.schemeSpecificPart), uri.fragment.orEmpty(), chapter.title)
+			}
+			renderGeneration++
+			restoring = false
+			viewBinding?.root?.removeCallbacks(rebuildRunnable)
+			reflowLocator = null
+			colorAnimator?.cancel()
+			verticalView = null
+			pagerView = null
+			pages = emptyList()
+			paginationKey = null
+			pageRange = null
+			container.removeAllViews()
+			container.isVerticalReadingMode = true
+			val web = PublisherHtmlView(requireContext(), local,
+				File(requireContext().filesDir, AppSettings.EPUB_CUSTOM_FONT_FILE), ::onHtmlProgress)
+			publisherHtmlView = web
+			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
+			updateHtmlStyle()
+			web.open(locator.chapter, htmlFraction(locator))
+		} else {
+			val web = publisherHtmlView ?: return
+			if (web.chapter != locator.chapter || currentLocator() != locator) {
+				web.open(locator.chapter, htmlFraction(locator))
 			}
 		}
-		if (local.isEmpty() || local.size != chapters.size) {
+	}
+
+	private fun onHtmlProgress() {
+		val web = publisherHtmlView ?: return
+		val chapter = chapters.getOrNull(web.chapter) ?: return
+		if (chapter.content == null && htmlLoadingChapter != web.chapter) {
+			htmlProgressJob?.cancel()
+			val index = web.chapter
+			htmlLoadingChapter = index
+			htmlProgressJob = viewLifecycleOwner.lifecycleScope.launch {
+				withContext(Dispatchers.IO) { ensureChapterLoaded(index) }
+				htmlLoadingChapter = -1
+				if (publisherHtmlView?.chapter == index) scheduleProgress()
+			}
+		} else if (chapter.content != null) {
+			scheduleProgress()
+		}
+	}
+
+	private fun destroyHtmlView() {
+		htmlProgressJob?.cancel()
+		htmlProgressJob = null
+		htmlLoadingChapter = -1
+		val web = publisherHtmlView
+		publisherHtmlView = null
+		web?.dispose()
+	}
+
+	private fun useNativeForTextTools() {
+		if (publisherHtmlView == null) return
+		val locator = currentLocator()
+		settings.isEpubHtmlRendererEnabled = false
+		renderMode(locator)
+	}
+
+	private fun updateHtmlStyle() {
+		val web = publisherHtmlView ?: return
+		val bg = "#%06X".format(backgroundColor and 0xFFFFFF)
+		val fg = "#%06X".format(foregroundColor and 0xFFFFFF)
+		val highlight = "#%06X".format(highlightColor and 0xFFFFFF)
+		val dark = ColorUtils.calculateLuminance(backgroundColor) < .5
+		val margin = settings.epubHorizontalPadding.coerceIn(0, 64)
+		val vertical = (settings.epubVerticalPadding.coerceIn(0, 112) / 2)
+		val publisher = settings.isEpubPublisherStyleEnabled
+		val font = when (settings.epubFontFamily) {
+			EPUB_FONT_CUSTOM -> "DropSauceCustom, serif"
+			"sans-serif" -> "sans-serif"
+			"monospace" -> "monospace"
+			else -> "serif"
+		}
+		val align = when (effectiveTextAlign) {
+			"justify", "center", "right", "left", "start", "end" -> effectiveTextAlign
+			else -> "start"
+		}
+		val css = buildString {
+			append("html{background-color:$bg!important;color:$fg!important;color-scheme:" + if (dark) "dark}" else "light}")
+			append("body{background-color:$bg!important;color:$fg!important;}")
+			append("::selection{background:$highlight;color:$fg}")
+			if (dark || settings.epubTheme == EPUB_THEME_CUSTOM) {
+				append("body :is(p,div,span,section,article,blockquote,li,td,th,h1,h2,h3,h4,h5,h6,em,strong,a){color:$fg!important;background-color:transparent!important;}")
+				append("body a{text-decoration:underline!important;}")
+			}
+			if (!publisher) {
+				append("@font-face{font-family:DropSauceCustom;src:url('/" + PublisherHtmlResources.CUSTOM_FONT_PATH + "?v=" + settings.epubCustomFontRevision + "')}")
+				append("body{font-family:$font!important;font-size:" + (16f * settings.epubFontSize / 100f) + "px!important;line-height:" + (settings.epubLineHeight / 100f) + "!important;}")
+				append("body :is(p,div,span,li,blockquote,td,th){font-family:$font!important;line-height:" + (settings.epubLineHeight / 100f) + "!important;}")
+				append("body p{font-size:1em!important;text-align:$align!important;margin-block-end:" + settings.epubParagraphSpacing.coerceAtLeast(-16) + "px!important;}")
+			}
+			if (isPagedMode) {
+				append("html{overflow-x:auto!important;overflow-y:hidden!important;direction:ltr!important;}")
+				append("body{box-sizing:border-box!important;direction:ltr!important;margin:0!important;padding:" + vertical + "px " + margin + "px!important;height:100vh!important;width:100vw!important;max-width:none!important;column-width:calc(100vw - " + (margin * 2) + "px)!important;column-gap:" + (margin * 2) + "px!important;column-fill:auto!important;overflow:visible!important;}")
+				append("body :is(img,svg,table,figure){max-width:100%!important;max-height:calc(100vh - " + (vertical * 2) + "px)!important;break-inside:avoid;}")
+			} else if (!publisher) {
+				append("body{box-sizing:border-box!important;margin:0!important;padding:" + vertical + "px " + margin + "px!important;}")
+			}
+			if (isRtlPagedMode) append("body :is(p,li,blockquote,h1,h2,h3,h4,h5,h6){direction:rtl;}")
+			if (!isPagedMode && settings.isEpubChapterDividerEnabled) append("body{border-bottom:1px solid $fg;}")
+		}
+		viewBinding?.root?.setBackgroundColor(backgroundColor)
+		viewBinding?.readerContainer?.setBackgroundColor(backgroundColor)
+		web.configure(css, backgroundColor, isPagedMode, isRtlPagedMode, settings.isEpubBionicReadingEnabled)
+	}
+
+	/** Legacy overflow action is also a renderer toggle. */
+	fun showPublisherHtml() {
+		if (chapters.isEmpty() || chapters.any { !it.url.toUri().isZipUri() }) {
 			Toast.makeText(requireContext(), R.string.epub_html_local_only, Toast.LENGTH_SHORT).show()
 			return
 		}
-		val dialog = PublisherHtmlReaderDialog(
-			requireContext(), local, publisherHtmlChapter ?: currentLocator().chapter,
-		) { index ->
-			publisherHtmlChapter = index
-			publisherHtmlDialog = null
-		}
-		publisherHtmlDialog = dialog
-		dialog.show()
+		settings.isEpubHtmlRendererEnabled = !settings.isEpubHtmlRendererEnabled
 	}
 
 	fun showBookSearch() {

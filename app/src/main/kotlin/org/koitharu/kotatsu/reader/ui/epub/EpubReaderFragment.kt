@@ -347,7 +347,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (nativeTextToolsRequested) return@let
 			syncHtmlDecorations(web)
 			if (position != null && position.chapter != web.chapter && !htmlNavigationPending) {
-				goTo(Locator(position.chapter, position.start))
+				goTo(Locator(position.chapter, position.start), smooth = true)
 			}
 			return
 		}
@@ -1805,12 +1805,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 					withContext(Dispatchers.IO) { ensureHtmlTextLength(target.chapter) }
 					if (publisherHtmlView === web && lastLocator == target && version == viewModel.epubNavigationVersion) {
 						htmlNavigationPending = true
-						web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target))
+						web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target), animateBoundary = smooth)
 					}
 				}
 			} else {
 				htmlNavigationPending = true
-				web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target))
+				web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target), animateBoundary = smooth)
 			}
 			return
 		}
@@ -2026,7 +2026,11 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val web = publisherHtmlView ?: return
 		val bg = "#%06X".format(backgroundColor and 0xFFFFFF)
 		val fg = "#%06X".format(foregroundColor and 0xFFFFFF)
-		val highlight = "#%06X".format(highlightColor and 0xFFFFFF)
+		// The native selection uses TextView's themed highlightColor, not the
+		// separate persistent bookmark/TTS highlight colour.
+		val selection = AppCompatTextView(ContextThemeWrapper(requireContext(),
+			R.style.ThemeOverlay_Kotatsu_EpubSelectableText)).highlightColor
+		val selectionCss = "#%06X%02X".format(selection and 0xFFFFFF, Color.alpha(selection))
 		val dark = ColorUtils.calculateLuminance(backgroundColor) < .5
 		val margin = settings.epubHorizontalPadding.coerceIn(0, 64)
 		val vertical = (settings.epubVerticalPadding.coerceIn(0, 112) / 2)
@@ -2064,7 +2068,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val css = buildString {
 			append("html{background-color:$bg!important;color:$fg!important;color-scheme:" + (if (dark) "dark}" else "light}"))
 			append("body{background-color:$bg!important;color:$fg!important;}")
-			append("::selection{background:$highlight;color:$fg}")
+			append("::selection{background-color:$selectionCss!important;}")
 			val decorationColor = "#%06X%02X".format(highlightColor and 0xFFFFFF, Color.alpha(highlightColor))
 			append("::highlight(dropsauce-bookmark){background-color:$decorationColor;}::highlight(dropsauce-spoken){background-color:$decorationColor;}")
 			append(PUBLISHER_HIDE_COMMENT_FOOTER_CSS)

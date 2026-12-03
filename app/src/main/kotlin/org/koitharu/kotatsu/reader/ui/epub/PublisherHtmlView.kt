@@ -74,6 +74,9 @@ internal class PublisherHtmlView(
 	private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 	private var pageResizeGeneration = 0
 	private var pageReconcileQueued = false
+	private var verticalGesture = false
+	private var correctingVerticalScroll = false
+	private var chapterTransition: PublisherChapterTransition? = null
 
 	init {
 		setTag(R.id.tag_epub_selectable_text, true)
@@ -100,6 +103,7 @@ internal class PublisherHtmlView(
 				if (!request.isForMainFrame) return true
 				val target = positions[key(request.url)] ?: return true
 				if (target != visibleChapter) {
+					cancelChapterTransition()
 					cancelPageAnimation()
 					visibleChapter = target
 					pending = 0.0
@@ -146,7 +150,7 @@ internal class PublisherHtmlView(
 		openVisible(target, if (originalIndices.getOrNull(target) == index) position else 0.0)
 	}
 
-	private fun openVisible(index: Int, position: Double) {
+	private fun openVisible(index: Int, position: Double, animateBoundary: Boolean = false) {
 		if (disposed || index !in urls.indices) return
 		val target = position.coerceIn(0.0, 1.0)
 		if (continuous) {
@@ -157,7 +161,21 @@ internal class PublisherHtmlView(
 			if (ready) seek(target) else pending = target
 			return
 		}
+		cancelChapterTransition()
 		cancelPageAnimation()
+		if (animateBoundary && paged && ready && animatePages() && visibleChapter >= 0) {
+			val direction = if ((index > visibleChapter) != rtl) 1 else -1
+			// Capture the fully aligned outgoing page, never a partial drag.
+			scrollTo(pageOffset(settledPage), 0)
+			val transition = PublisherChapterTransition.capture(this, direction, scrollBackground) {
+				if (chapterTransition === it) chapterTransition = null
+			}
+			chapterTransition = transition
+			if (transition != null) postDelayed({
+				// A failed or unusually slow chapter must not permanently cover the reader.
+				if (chapterTransition === transition) transition.close()
+			}, 6000L)
+		}
 		revision++
 		ready = false
 		documentReady = false
@@ -173,13 +191,17 @@ internal class PublisherHtmlView(
 		setBackgroundColor(background)
 		scrollBackground = background
 		val changed = css != style || paged != paginated || rtl != rightToLeft || bionic != boldPrefixes
-		if (changed) cancelPageAnimation()
+		if (changed) {
+			cancelChapterTransition()
+			cancelPageAnimation()
+		}
 		css = style
 		paged = paginated
 		rtl = rightToLeft
 		bionic = boldPrefixes
 		isHorizontalScrollBarEnabled = !paged
 		isVerticalScrollBarEnabled = !paged
+		overScrollMode = if (paged) OVER_SCROLL_NEVER else OVER_SCROLL_IF_CONTENT_SCROLLS
 		if (oldChapter >= 0 && oldContinuous != continuous) {
 			revision++
 			ready = false
@@ -361,6 +383,7 @@ internal class PublisherHtmlView(
 				completed = true
 				ready = true
 				seek(pending)
+				revealChapterWhenDrawn()
 			}
 			postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
 				override fun onComplete(requestId: Long) = finish()
@@ -369,6 +392,28 @@ internal class PublisherHtmlView(
 			postDelayed({ finish() }, 160L)
 			invalidate()
 		}
+	}
+
+	private fun cancelChapterTransition() {
+		val transition = chapterTransition
+		chapterTransition = null
+		transition?.close()
+	}
+
+	private fun revealChapterWhenDrawn() {
+		val transition = chapterTransition ?: return
+		val ticket = revision
+		fun reveal() {
+			if (!disposed && ready && paged && ticket == revision && chapterTransition === transition) {
+				transition.reveal()
+			}
+		}
+		// Wait for the incoming first/last page to reach the compositor after seek.
+		postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
+			override fun onComplete(requestId: Long) = reveal()
+		})
+		postDelayed({ reveal() }, 200L)
+		invalidate()
 	}
 
 	private fun pageOffset(page: Int): Int =
@@ -423,13 +468,13 @@ internal class PublisherHtmlView(
 	}
 
 	fun step(delta: Int) {
-		if (!ready || delta == 0) return
+		if (!ready || delta == 0 || chapterTransition != null) return
 		if (continuous) { scrollBy(0, (height * 0.9 * delta).roundToInt()); return }
 		if (paged) {
 			val target = pageIndex + delta
 			when {
-				target >= pageCount && visibleChapter < urls.lastIndex -> openVisible(visibleChapter + 1, 0.0)
-				target < 0 && visibleChapter > 0 -> openVisible(visibleChapter - 1, 1.0)
+				target >= pageCount && visibleChapter < urls.lastIndex -> openVisible(visibleChapter + 1, 0.0, animateBoundary = true)
+				target < 0 && visibleChapter > 0 -> openVisible(visibleChapter - 1, 1.0, animateBoundary = true)
 				else -> settlePage(target, true)
 			}
 			return
@@ -463,6 +508,12 @@ internal class PublisherHtmlView(
 
 	override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
 		super.onScrollChanged(l, t, oldl, oldt)
+		// CSS overflow:hidden still permits programmatic scrolling (e.g. anchor
+		// navigation or selection). Never let that expose space below a page.
+		if (paged && t != 0 && !correctingVerticalScroll && !disposed) {
+			correctingVerticalScroll = true
+			try { scrollTo(l, 0) } finally { correctingVerticalScroll = false }
+		}
 		if (continuous) { snapshotRetries = 0; queueSnapshot() }
 		else if (ready && !disposed && !paged) onProgress()
 		else if (paged && ready && !disposed && !pageTouchActive && pageAnimation == null) reconcilePage()
@@ -471,12 +522,12 @@ internal class PublisherHtmlView(
 	// Links within a chapter can scroll Chromium directly to an anchor. Snap that
 	// movement back to a complete page too, without treating animation frames as progress.
 	private fun reconcilePage() {
-		if (pageReconcileQueued || scrollX == pageOffset(settledPage)) return
+		if (pageReconcileQueued || chapterTransition != null || scrollX == pageOffset(settledPage)) return
 		pageReconcileQueued = true
 		val ticket = revision
 		postDelayed({
 			pageReconcileQueued = false
-			if (!disposed && paged && ready && !pageTouchActive && pageAnimation == null && ticket == revision) {
+			if (!disposed && paged && ready && !pageTouchActive && pageAnimation == null && chapterTransition == null && ticket == revision) {
 				val count = pageCount
 				val target = PublisherPageGeometry.index(scrollX.toDouble() / maxScroll().coerceAtLeast(1), count)
 				if (target != pageIndex || abs(scrollX - pageOffset(target)) > 2) settlePage(target, false)
@@ -488,6 +539,7 @@ internal class PublisherHtmlView(
 		val position = if (paged && ready) pending else fraction
 		super.onSizeChanged(w, h, oldw, oldh)
 		if (!paged || !documentReady || disposed || w <= 0 || h <= 0 || (w == oldw && h == oldh)) return
+		cancelChapterTransition()
 		val generation = ++pageResizeGeneration
 		val ticket = revision
 		postDelayed({
@@ -496,10 +548,11 @@ internal class PublisherHtmlView(
 	}
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {
+		if (paged && chapterTransition != null) return true
 		when (event.actionMasked) {
 			MotionEvent.ACTION_DOWN -> {
 				downX = event.x; downY = event.y
-				startFraction = fraction; swipe = false; multiTouch = false
+				startFraction = fraction; swipe = false; multiTouch = false; verticalGesture = false
 				pageTouchActive = paged && ready
 				if (pageTouchActive) {
 					cancelPageAnimation()
@@ -511,15 +564,17 @@ internal class PublisherHtmlView(
 			MotionEvent.ACTION_MOVE -> {
 				val dx = event.x - downX
 				val dy = event.y - downY
-				if (pageTouchActive && ready && paged && !multiTouch && !swipe &&
-					abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.3f) {
+				if (pageTouchActive && ready && paged && !multiTouch && !swipe && !verticalGesture &&
+					maxOf(abs(dx), abs(dy)) > touchSlop) {
 					val cancel = MotionEvent.obtain(event)
 					cancel.action = MotionEvent.ACTION_CANCEL
 					super.onTouchEvent(cancel)
 					cancel.recycle()
-					swipe = true
+					swipe = abs(dx) > abs(dy) * 1.15f
+					verticalGesture = !swipe
 					parent?.requestDisallowInterceptTouchEvent(true)
 				}
+				if (verticalGesture) return true
 				if (swipe) {
 					if (animatePages()) {
 						val shift = if (rtl) dx else -dx
@@ -532,6 +587,11 @@ internal class PublisherHtmlView(
 			}
 			MotionEvent.ACTION_UP -> {
 				pageTouchActive = false
+				if (verticalGesture) {
+					verticalGesture = false
+					if (scrollY != 0) scrollTo(scrollX, 0)
+					return true
+				}
 				if (swipe) {
 					swipe = false
 					val dx = event.x - downX
@@ -554,6 +614,7 @@ internal class PublisherHtmlView(
 			}
 			MotionEvent.ACTION_CANCEL -> {
 				pageTouchActive = false
+				if (verticalGesture) { verticalGesture = false; return true }
 				if (swipe) {
 					swipe = false
 					settlePage(gesturePage, true)
@@ -566,6 +627,7 @@ internal class PublisherHtmlView(
 
 	fun dispose() {
 		disposed = true
+		cancelChapterTransition()
 		cancelPageAnimation()
 		ready = false
 		revision++

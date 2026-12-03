@@ -67,7 +67,7 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
      const hit=before<0?after:after<0?before:n-before<=after-n?before:after;
      if(hit>=0)return hit;
    }
-   return n;
+   return -1;
  }
  function rectAt(d,item,i){
    const r=d.createRange(),k=item.offsets[i];

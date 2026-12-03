@@ -396,7 +396,7 @@ internal class PublisherHtmlView(
 								}
 							}, 360L)
 						}
-						if (initialRestore) android.util.Log.d("HtmlReaderStartup", "restored index=$index coordinate=$coordinate fraction=$scrollFraction anchor=${capturedPosition?.anchor}")
+						if (initialRestore) android.util.Log.d("HtmlReaderStartup", "restored index=$index coordinate=$coordinate fraction=$scrollFraction anchor=${capturedPosition?.anchor} verification=${result.optJSONObject("restore")}")
 						restorePosition = null
 						scrollSeekPending = false
 						snapshotRetries = 0

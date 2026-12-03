@@ -331,6 +331,10 @@ class ReaderViewModel @Inject constructor(
         }
         val readerState = state ?: readingState.value ?: return
         savedChapterId = readerState.chapterId
+        if (settings.isEpubHtmlRendererEnabled && getMangaOrNull()?.isEpub == true) breadcrumb("HtmlReader") {
+            "queue final history chapterId=${readerState.chapterId} page=${readerState.page} scroll=${readerState.scroll} " +
+                "exactOffset=${ReaderState.decodeEpubOffset(readerState.scroll)} viewStateSupplied=${state != null}"
+        }
         historyUpdateUseCase.invokeAsync(
             manga = getMangaOrNull() ?: return,
             readerState = readerState,
@@ -775,6 +779,9 @@ class ReaderViewModel @Inject constructor(
                 } else {
                     historyRepository.updatePosition(manga, state.chapterId, state.page, state.scroll, computePercent(state))
                 }
+                if (manga.isEpub && settings.isEpubHtmlRendererEnabled) breadcrumb("HtmlReader") {
+                    "autosave completed chapterId=${state.chapterId} page=${state.page} scroll=${state.scroll} newChapter=$isNewChapter"
+                }
             }.onFailure {
                 it.printStackTraceDebug()
             }
@@ -1010,7 +1017,7 @@ class ReaderViewModel @Inject constructor(
         breadcrumb("Reader") {
             val chapter = manga.findChapterById(chapterId)
             "open \"${manga.title}\" ${manga.source.name} id=${manga.id} url=${manga.url}: chapter id=$chapterId " +
-                "url=${chapter?.url} number=${chapter?.number} page=$page, from $origin " +
+                "url=${chapter?.url} number=${chapter?.number} page=$page, scroll=$scroll, from $origin " +
                 "(details: ${if (isLoaded) "loaded" else "stored snapshot"})"
         }
     }

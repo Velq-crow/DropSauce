@@ -155,6 +155,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private var chapters: List<NativeChapter> = emptyList()
 	private var publisherHtmlView: PublisherHtmlView? = null
+	private var htmlSourceFailed = false
 	private val htmlTextMaps = android.util.LruCache<Int, PublisherNativeTextMap>(7)
 	private var htmlNavigationVersion = Long.MIN_VALUE
 	private var htmlNavigationPending = false
@@ -213,7 +214,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		super.onViewBindingCreated(binding, savedInstanceState)
 		binding.root.post(::updateTopClearances)
 		settings.observeAsFlow(AppSettings.KEY_EPUB_HTML_RENDERER) { isEpubHtmlRendererEnabled }
-			.observe(viewLifecycleOwner) { if (chapters.isNotEmpty()) renderMode(currentLocator()) }
+			.observe(viewLifecycleOwner) {
+				htmlSourceFailed = false
+				if (chapters.isNotEmpty()) renderMode(currentLocator())
+			}
 		settings.observeAsFlow(AppSettings.KEY_EPUB_HIDE_TABLE_OF_CONTENTS) { isEpubHideTableOfContentsEnabled }
 			.observe(viewLifecycleOwner) {
 				val web = publisherHtmlView ?: return@observe
@@ -1706,8 +1710,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		viewBinding?.readerContainer?.zoomOut()
 	}
 
-	private fun wantsHtml() = settings.isEpubHtmlRendererEnabled && chapters.isNotEmpty() &&
-		chapters.all { it.url.toUri().isZipUri() && !it.url.toUri().fragment.isNullOrBlank() }
+	private fun wantsHtml() = settings.isEpubHtmlRendererEnabled && !htmlSourceFailed && chapters.isNotEmpty() &&
+		chapters.all { chapter ->
+			val uri = chapter.url.toUri()
+			if (uri.isZipUri()) !uri.fragment.isNullOrBlank()
+			else (chapterContent as? HybridContentSource)?.hasRemote == true
+		}
 
 	private fun htmlFraction(locator: Locator): Double =
 		locator.offset.toDouble() / (locatorLength(locator.chapter) - 1).coerceAtLeast(1)
@@ -1733,11 +1741,24 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		lastLocator = locator
 		htmlNavigationVersion = viewModel.epubNavigationVersion
 		if (publisherHtmlView == null) {
-			val local = chapters.map { chapter ->
+			val remoteEntries = LinkedHashMap<String, String>()
+			val documents = chapters.mapIndexed { index, chapter ->
 				val uri = chapter.url.toUri()
-				PublisherHtmlChapter(File(uri.schemeSpecificPart), uri.fragment.orEmpty(),
-					if (chapter.isTableOfContents) "" else chapter.title)
+				if (uri.isZipUri()) {
+					PublisherHtmlChapter(File(uri.schemeSpecificPart), uri.fragment.orEmpty(),
+						if (chapter.isTableOfContents) "" else chapter.title)
+				} else {
+					val entry = "chapters/$index.html"
+					remoteEntries[entry] = chapter.url
+					PublisherHtmlChapter(null, entry, chapter.title)
+				}
 			}
+			val source = chapterContent as? HybridContentSource
+			val remote = if (remoteEntries.isNotEmpty() && source != null) {
+				PublisherRemoteContent(remoteEntries, source::loadHtml,
+					{ url -> source.resolveExternalLink(url, url) },
+					{ url -> source.loadResource(url, httpClient) })
+			} else null
 			renderGeneration++
 			restoring = false
 			viewBinding?.root?.removeCallbacks(rebuildRunnable)
@@ -1750,10 +1771,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			pageRange = null
 			container.removeAllViews()
 			viewBinding?.readerContainer?.isVerticalReadingMode = true
-			val web = PublisherHtmlView(requireContext(), local,
+			val web = PublisherHtmlView(requireContext(), documents,
 				File(requireContext().filesDir, AppSettings.EPUB_CUSTOM_FONT_FILE), ::onHtmlProgress,
 				if (settings.isEpubHideTableOfContentsEnabled) chapters.indices.filter { chapters[it].isTableOfContents }.toSet() else emptySet(),
-				animatePages = { isAnimationEnabled() })
+				animatePages = { isAnimationEnabled() }, remote = remote)
 			publisherHtmlView = web
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
 			updateHtmlStyle()
@@ -1771,7 +1792,17 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun onHtmlProgress() {
 		val web = publisherHtmlView ?: return
 		val chapter = chapters.getOrNull(web.chapter) ?: return
-		if (!web.hasStablePosition || htmlNavigationVersion != viewModel.epubNavigationVersion) return
+		if (htmlNavigationVersion != viewModel.epubNavigationVersion) return
+		if (web.chapterLoadFailed) {
+			// Do not persist an error document as reading progress. The native reader
+			// already has a retryable chapter-error UI; keep the setting for future books.
+			val locator = if (lastLocator.chapter == web.chapter) lastLocator else Locator(web.chapter, 0)
+			htmlSourceFailed = true
+			setChapterLoading(false)
+			renderMode(locator)
+			return
+		}
+		if (!web.hasStablePosition) return
 		setChapterLoading(false)
 		htmlNavigationPending = false
 		if (htmlLoadingChapter != web.chapter) {
@@ -2383,6 +2414,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val hasRemote: Boolean get() = repository != null
 		private val lock = Any()
 		private val byUrl = chapters.associateBy { it.url }
+		private val rawCache = object : android.util.LruCache<String, String>(8 * 1024 * 1024) {
+			override fun sizeOf(key: String, value: String): Int = value.length * 2
+		}
 
 		override fun loadHtml(url: String): String {
 			val uri = url.toUri()
@@ -2398,12 +2432,17 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 					zip.getInputStream(entry).bufferedReader().use { reader -> reader.readText() }
 				}
 			}
-			if (repository == null) return ""
-			return runBlocking {
-				val chapter = byUrl[url] ?: return@runBlocking ""
-				repository.getChapterHtml(chapter).orEmpty()
+			val repo = repository ?: return ""
+			val chapter = byUrl[url] ?: return ""
+			return synchronized(chapter) {
+				rawCache.get(url) ?: runBlocking { repo.getChapterHtml(chapter).orEmpty() }
+					.also { if (it.isNotBlank()) rawCache.put(url, it) }
 			}
 		}
+
+		fun loadResource(url: String, client: OkHttpClient): okhttp3.Response =
+			runBlocking { repository?.getCoverStream(url) }
+				?: client.newCall(okhttp3.Request.Builder().url(url).build()).execute()
 
 		override fun imageData(chapterUrl: String, source: String): Any? {
 			// A downloaded novel keeps its illustrations as absolute urls; let coil fetch those. Inline
@@ -2448,6 +2487,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 
 		override fun close() {
+			rawCache.evictAll()
 			synchronized(lock) { archives.values.forEach(ZipFile::close) }
 		}
 

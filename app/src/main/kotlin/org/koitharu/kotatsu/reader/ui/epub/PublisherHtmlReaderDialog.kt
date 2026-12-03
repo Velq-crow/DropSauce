@@ -8,20 +8,20 @@ import java.io.File
 import java.util.Locale
 import java.util.zip.ZipFile
 
-internal data class PublisherHtmlChapter(val archive: File, val entry: String, val title: String)
+internal data class PublisherHtmlChapter(val archive: File?, val entry: String, val title: String)
 
 /**
  * Each archive has its own synthetic HTTPS origin. Relative and root-relative links resolve as
  * usual, but no URL is ever fetched from the network or mapped onto the device filesystem.
  * Zip streams are opened on WebView's request thread and closed by WebView after consumption.
  */
-internal class PublisherHtmlResources(private val archives: List<File>, private val customFont: File? = null) : java.io.Closeable {
+internal class PublisherHtmlResources(private val archives: List<File>, private val customFont: File? = null, private val remote: PublisherRemoteContent? = null) : java.io.Closeable {
 	private val lock = Any()
 	private val opened = HashMap<Int, ZipFile>()
-	private var closed = false
+	@Volatile private var closed = false
 
-	fun urlFor(archive: File, entry: String): Uri {
-		val index = archives.indexOf(archive)
+	fun urlFor(archive: File?, entry: String): Uri {
+		val index = if (archive == null && remote != null) archives.size else archives.indexOf(archive)
 		require(index >= 0)
 		return Uri.Builder().scheme("https").authority(host(index)).apply {
 			entry.trimStart('/').split('/').forEach { appendPath(it) }
@@ -32,13 +32,19 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 
 	private fun archiveIndex(uri: Uri): Int? {
 		if (uri.scheme != "https" || uri.port != -1 || uri.userInfo != null) return null
-		return archives.indices.firstOrNull { uri.host == host(it) }
+		return (0 until (archives.size + if (remote != null) 1 else 0)).firstOrNull { uri.host == host(it) }
 	}
 
 	fun response(uri: Uri, method: String): WebResourceResponse {
 		val index = archiveIndex(uri) ?: return error(403, "Forbidden")
 		if (method != "GET") return error(403, "Forbidden")
 		val entryName = safeEntry(uri.path) ?: return error(404, "Not Found")
+		if (closed) return error(404, "Not Found")
+		// Remote requests never hold the ZIP lock across network I/O.
+		if (index == archives.size && entryName != SCROLL_DOCUMENT_PATH && entryName != CUSTOM_FONT_PATH) {
+			val resource = remote?.load(entryName) ?: return error(404, "Not Found")
+			return WebResourceResponse(resource.mime, resource.encoding, 200, "OK", headers, ByteArrayInputStream(resource.bytes))
+		}
 		return synchronized(lock) {
 			if (closed) return@synchronized error(404, "Not Found")
 			if (entryName == SCROLL_DOCUMENT_PATH) {

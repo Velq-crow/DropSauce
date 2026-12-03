@@ -15,6 +15,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  let urls=[], titles=[], css='', bionic=false, bg='#fff', active=-1, target=null, lastHeight=0;
  let updating=false, diagnosticRestore=null, verifyLayout=false;
  const textPosition=${PUBLISHER_TEXT_POSITION_SCRIPT};
+ let decorations={},spoken=null;
  let starting=true, initialBufferPending=false, bufferScheduled=false;
  // The native loading cover hides the first layout without suppressing WebView drawing.
  function updateTail(){
@@ -118,7 +119,47 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
        }
      }
      textPosition.invalidate(d);
+     paint(f);
    }catch(e){}
+ }
+ function paint(f){
+   if(!f?._ready)return;
+   const i=Number(f.dataset.chapter);
+   textPosition.decorate(f.contentDocument,decorations[i]||[],spoken?.chapter===i?spoken.range:null);
+ }
+ function setDecorations(bookmarks,current){
+   decorations=bookmarks||{};spoken=current;
+   frames.forEach(paint);
+ }
+ function selectedRange(){
+   for(const [i,f] of frames){
+     if(!f._ready)continue;
+     const value=textPosition.selection(f.contentDocument);
+     if(value)return {chapter:i,...value};
+   }
+   return null;
+ }
+ function pointAt(x,y){
+   for(const [i,f] of frames){
+     if(!f._ready)continue;
+     const r=f.getBoundingClientRect();
+     if(x<r.left||x>r.right||y<r.top||y>r.bottom)continue;
+     const value=textPosition.point(f.contentDocument,x-r.left,y-r.top);
+     if(value)return {chapter:i,...value};
+   }
+   return null;
+ }
+ function clearSelection(){
+   frames.forEach(f=>{if(f._ready)textPosition.clearSelection(f.contentDocument);});
+ }
+ function followSpoken(){
+   if(!spoken||target||starting)return false;
+   const f=frames.get(spoken.chapter);
+   if(!f?._ready)return false;
+   const coordinate=window.scrollY-top(f);
+   const result=textPosition.follow(f.contentDocument,spoken.range,0,coordinate,window.innerWidth,window.innerHeight,false);
+   if(result&&Number.isFinite(result.y))scrollY(top(f)+result.y);
+   return true;
  }
  function measure(f){
    if(!f._ready || !f.isConnected)return;
@@ -356,7 +397,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  });
  window.dsReader={
    init(list,chapterTitles,i,fraction,s,background,bold,saved=null,stableLayout=false){urls=list;titles=chapterTitles;css=s;bg=background;bionic=bold;verifyLayout=stableLayout;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction,saved);},
-   style,seek,snapshot(withAnchor=false,diagnostics=false){
+   style,seek,setDecorations,selectedRange,pointAt,clearSelection,followSpoken,snapshot(withAnchor=false,diagnostics=false){
      const p=snapshot(withAnchor);
      if(diagnostics){
        try{

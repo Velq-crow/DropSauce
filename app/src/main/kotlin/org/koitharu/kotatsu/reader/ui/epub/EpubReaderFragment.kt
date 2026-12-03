@@ -155,8 +155,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private var chapters: List<NativeChapter> = emptyList()
 	private var publisherHtmlView: PublisherHtmlView? = null
-	private val positionStore by lazy { PublisherPositionStore(requireContext()) }
-	private val mayPersistHtmlPosition get() = viewModel.isIncognitoMode.value == false && !viewModel.isPeekMode.value
+	private val htmlTextMaps = android.util.LruCache<Int, PublisherNativeTextMap>(7)
+	private var htmlNavigationVersion = Long.MIN_VALUE
+	private var htmlNavigationPending = false
 	private var htmlLoadingChapter = -1
 	private var htmlProgressJob: Job? = null
 	private var htmlSwitchJob: Job? = null
@@ -447,6 +448,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		// The chapters are only readable through the source closed above; keeping them would make a new
 		// view skip preparing the book and load every chapter it hadn't cached yet as blank.
 		chapters = emptyList()
+		htmlTextMaps.evictAll()
 		super.onDestroyView()
 	}
 
@@ -498,7 +500,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	override suspend fun onPagesChanged(pages: List<ReaderPage>, pendingState: ReaderState?) {
 		val manga = viewModel.getMangaOrNull() ?: return
-		val state = pendingState ?: viewModel.getCurrentState() ?: return
+		val navigationVersion = viewModel.epubNavigationVersion
+		val htmlActive = publisherHtmlView != null
+		// Content refreshes are not navigation. EPUB has no BaseReaderAdapter, so
+		// BaseReaderFragment can otherwise replay its old pending chapter on resume.
+		if (htmlActive && htmlNavigationVersion == navigationVersion) return
+		if (htmlActive && pages.isEmpty()) return
+		val state = (if (htmlActive || settings.isEpubHtmlRendererEnabled) viewModel.getCurrentState() ?: pendingState
+			else pendingState ?: viewModel.getCurrentState()) ?: return
 		observeHighlights(manga)
 		val mangaChapters = manga.chapters.orEmpty()
 		if (mangaChapters.isEmpty()) return
@@ -524,14 +533,19 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			withContext(Dispatchers.IO) {
 				if (wantsHtml()) ensureHtmlTextLength(chapter) else ensureChaptersLoaded(chapter.preloadRange())
 			}
+			if (wantsHtml() && navigationVersion != viewModel.epubNavigationVersion) return
+			if (wantsHtml()) {
+				htmlNavigationVersion = navigationVersion
+				htmlNavigationPending = true
+			}
 			val offset = ReaderState.decodeEpubOffset(state.scroll)
 				?: (locatorLength(chapter).toLong() * state.scroll.coerceIn(0, 1000) / 1000).toInt()
 			renderMode(
 				Locator(chapter, offset),
 				state.page.takeIf { isPagedMode },
 				centered = state.page == ReaderState.EPUB_PAGE_CENTERED,
-				htmlPosition = if (wantsHtml() && publisherHtmlView == null && state.page != ReaderState.EPUB_PAGE_CENTERED)
-					positionStore.read(manga.id, state) else null,
+				htmlPosition = if (wantsHtml()) htmlRestorePosition(Locator(chapter, offset),
+					state.page.takeIf { isPagedMode && it >= 0 }, ReaderState.decodeEpubOffset(state.scroll) != null) else null,
 			)
 		} finally {
 			setChapterLoading(false)
@@ -614,18 +628,20 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 	}
 
-	// The HTML renderer only needs a lightweight estimate for interoperability with native
-	// character-based history. Do not decode the same images into Android bitmaps as Chromium.
+	// Parse the exact native text without decoding images; only nearby chapter
+	// mappings are retained. This is done on IO, not during scrolling or layout.
 	private fun ensureHtmlTextLength(index: Int) {
 		val chapter = chapters.getOrNull(index) ?: return
-		if (chapter.htmlTextLength != null || chapter.content != null) return
+		if (htmlTextMaps.get(index) != null) return
 		synchronized(chapter) {
-			if (chapter.htmlTextLength != null || chapter.content != null) return
+			if (htmlTextMaps.get(index) != null) return
 			val source = chapterContent ?: return
-			val length = runCatching {
-				parseChapter(chapter, source.loadHtml(chapter.url), loadImages = false).length
-			}.getOrNull()
-			if (length != null) chapter.htmlTextLength = length
+			val map = runCatching {
+				PublisherNativeTextMap(chapter.content ?: parseChapter(chapter, source.loadHtml(chapter.url), loadImages = false))
+			}.getOrNull() ?: return
+			chapter.htmlTextLength = map.length
+			// A cancelled old book load cannot populate a new book's cache.
+			if (chapters.getOrNull(index) === chapter) htmlTextMaps.put(index, map)
 		}
 	}
 
@@ -841,7 +857,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		htmlPosition: PublisherReadingPosition? = null) {
 		val container = viewBinding?.readerContainer ?: return
 		if (container.width == 0 || container.height == 0) {
-			container.post { renderMode(locator, pageInChapter, centered, htmlPosition) }
+			val version = viewModel.epubNavigationVersion
+			container.post { if (viewBinding?.readerContainer === container && version == viewModel.epubNavigationVersion)
+				renderMode(locator, pageInChapter, centered, htmlPosition) }
 			return
 		}
 		if (wantsHtml()) {
@@ -1479,7 +1497,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun currentLocator(): Locator {
 		publisherHtmlView?.let { web ->
 			val index = web.chapter.takeIf { it in chapters.indices } ?: return lastLocator.clamped()
-			return Locator(index, ((locatorLength(index) - 1).coerceAtLeast(0) * web.fraction).roundToInt())
+			if (!web.hasStablePosition || htmlNavigationPending) return lastLocator.clamped()
+			return Locator(index, htmlOffset(web) ?: ((locatorLength(index) - 1).coerceAtLeast(0) * web.fraction).roundToInt()).clamped()
 		}
 		// mid-restore the views are not at the target position yet; trust the target instead
 		// so idle/pause saves and scheduled reflows never capture a transient page 0
@@ -1511,26 +1530,41 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}, PROGRESS_INTERVAL_MS)
 	}
 
-	private fun persistHtmlPosition(state: ReaderState, web: PublisherHtmlView?) {
-		if (!mayPersistHtmlPosition) return
-		val bookId = viewModel.getMangaOrNull()?.id ?: return
-		if (web != null) {
-			if (chapters.getOrNull(web.chapter)?.id != state.chapterId) return
-			web.precisePosition()?.let { positionStore.write(bookId, state, it) }
-		} else if (verticalView != null || pagerView != null) {
-			positionStore.clear(bookId)
+	private fun htmlOffset(web: PublisherHtmlView): Int? {
+		if (!web.hasStablePosition) return null
+		if (web.pageCount > 0 && web.pageIndex == 0 || web.fraction <= 0.0) return 0
+		val anchor = web.textAnchor() ?: return null
+		return htmlTextMaps.get(web.chapter)?.nativeOffset(anchor)
+	}
+
+	private fun htmlReaderState(web: PublisherHtmlView): ReaderState? {
+		val chapter = chapters.getOrNull(web.chapter) ?: return null
+		if (!web.hasStablePosition || htmlNavigationVersion != viewModel.epubNavigationVersion || htmlNavigationPending) {
+			return viewModel.getCurrentState()
 		}
+		val offset = htmlOffset(web)
+		// If the current page is artwork-only or a new map has not arrived yet,
+		// preserve the actual chapter/page using the legacy fractional format,
+		// rather than claiming a guessed character offset is exact.
+		val scroll = offset?.let(ReaderState::encodeEpubOffset) ?: (web.fraction * 1000).roundToInt().coerceIn(0, 1000)
+		return ReaderState(chapter.id, web.pageIndex, scroll)
 	}
 
 	private fun notifyProgress() {
 		if (chapters.isEmpty()) return
 		publisherHtmlView?.let { web ->
-			if (!web.hasStablePosition) return
+			if (!web.hasStablePosition || htmlNavigationVersion != viewModel.epubNavigationVersion || htmlNavigationPending) return
+			val state = htmlReaderState(web) ?: return
+			val offset = ReaderState.decodeEpubOffset(state.scroll)
 			val locator = currentLocator().clamped()
 			lastLocator = locator
-			persistHtmlPosition(ReaderState(chapters[locator.chapter].id, web.pageIndex, ReaderState.encodeEpubOffset(locator.offset)), web)
-			viewModel.onEpubProgressChanged(chapters[locator.chapter].id, locator.offset,
-				(web.fraction * 1000).roundToInt(), web.pageIndex, web.pageCount)
+			// Avoid replacing an exact scroll anchor with a fractional sample while
+			// the next throttled text lookup is pending in the same chapter.
+			val old = viewModel.getCurrentState()
+			if (offset == null && web.pageCount == 0 && old?.chapterId == state.chapterId &&
+				ReaderState.decodeEpubOffset(old.scroll) != null) return
+			viewModel.onEpubProgressChanged(state.chapterId, offset ?: locator.offset,
+				(web.fraction * 1000).roundToInt(), web.pageIndex, web.pageCount, exactOffset = offset != null)
 			return
 		}
 		val locator = currentLocator().clamped()
@@ -1541,22 +1575,21 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val firstChapterPage = if (pagerView != null) pages.indexOfFirst { it.chapter == locator.chapter }.coerceAtLeast(0) else 0
 		val page = globalPage - firstChapterPage
 		val pageCount = if (pagerView != null) pages.count { it.chapter == locator.chapter } else 0
-		persistHtmlPosition(ReaderState(chapter.id, page, ReaderState.encodeEpubOffset(locator.offset)), null)
 		viewModel.onEpubProgressChanged(chapter.id, locator.offset, chapterPm, page, pageCount)
 	}
 
 	override fun getCurrentState(): ReaderState? {
 		if (chapters.isEmpty()) return null
-		if (publisherHtmlView?.hasStablePosition == false) return viewModel.getCurrentState()
+		publisherHtmlView?.let { return htmlReaderState(it) ?: viewModel.getCurrentState() }
 		val locator = currentLocator().clamped()
 		val chapter = chapters[locator.chapter]
 		val firstChapterPage = pagerView?.let { pages.indexOfFirst { page -> page.chapter == locator.chapter } } ?: 0
-		val page = publisherHtmlView?.pageIndex ?: pagerView?.currentItem?.minus(firstChapterPage)?.coerceAtLeast(0) ?: 0
+		val page = pagerView?.currentItem?.minus(firstChapterPage)?.coerceAtLeast(0) ?: 0
 		return ReaderState(
 			chapter.id,
 			page,
 			ReaderState.encodeEpubOffset(locator.offset),
-		).also { persistHtmlPosition(it, publisherHtmlView) }
+		)
 	}
 
 	override fun switchPageBy(delta: Int) {
@@ -1595,7 +1628,16 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun goTo(locator: Locator, smooth: Boolean = false, centered: Boolean = false) {
 		lastLocator = locator.clamped()
-		publisherHtmlView?.let { web -> web.open(lastLocator.chapter, htmlFraction(lastLocator)); return }
+		publisherHtmlView?.let { web ->
+			val target = lastLocator
+			if (htmlTextMaps.get(target.chapter) == null) {
+				viewLifecycleOwner.lifecycleScope.launch {
+					withContext(Dispatchers.IO) { ensureHtmlTextLength(target.chapter) }
+					if (publisherHtmlView === web && lastLocator == target) web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target))
+				}
+			} else web.open(target.chapter, htmlFraction(target), htmlRestorePosition(target))
+			return
+		}
 		if (pagerView != null) {
 			val page = pages.indexOfFirst { it.chapter == lastLocator.chapter && lastLocator.offset in it.start until it.end }
 			if (page >= 0) {
@@ -1657,7 +1699,15 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun htmlFraction(locator: Locator): Double =
 		locator.offset.toDouble() / (locatorLength(locator.chapter) - 1).coerceAtLeast(1)
 
+		private fun htmlRestorePosition(locator: Locator, pageHint: Int? = null, exact: Boolean = true): PublisherReadingPosition {
+		val anchor = if (exact && locator.offset > 0) htmlTextMaps.get(locator.chapter)?.anchorAt(locator.offset) else null
+		return PublisherReadingPosition(isPagedMode, "", (pageHint ?: if (locator.offset == 0) 0 else -1).toDouble(),
+			anchor?.index ?: -1, 0.0, htmlFraction(locator), anchor?.quote.orEmpty())
+	}
+
 	private fun renderHtml(container: FrameLayout, locator: Locator, saved: PublisherReadingPosition? = null) {
+		lastLocator = locator
+		htmlNavigationVersion = viewModel.epubNavigationVersion
 		if (publisherHtmlView == null) {
 			val local = chapters.map { chapter ->
 				val uri = chapter.url.toUri()
@@ -1683,11 +1733,13 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			publisherHtmlView = web
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
 			updateHtmlStyle()
-			web.open(locator.chapter, saved?.fraction ?: htmlFraction(locator), saved)
+			htmlNavigationPending = true
+			web.open(locator.chapter, saved?.fraction ?: htmlFraction(locator), saved ?: htmlRestorePosition(locator))
 		} else {
 			val web = publisherHtmlView ?: return
 			if (saved != null || web.chapter != locator.chapter || currentLocator() != locator) {
-				web.open(locator.chapter, saved?.fraction ?: htmlFraction(locator), saved)
+				htmlNavigationPending = true
+				web.open(locator.chapter, saved?.fraction ?: htmlFraction(locator), saved ?: htmlRestorePosition(locator))
 			}
 		}
 	}
@@ -1695,20 +1747,25 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun onHtmlProgress() {
 		val web = publisherHtmlView ?: return
 		val chapter = chapters.getOrNull(web.chapter) ?: return
+		if (!web.hasStablePosition || htmlNavigationVersion != viewModel.epubNavigationVersion) return
+		htmlNavigationPending = false
 		if (htmlLoadingChapter != web.chapter) {
 			htmlProgressJob?.cancel()
 			val index = web.chapter
 			htmlLoadingChapter = index
 			htmlProgressJob = viewLifecycleOwner.lifecycleScope.launch {
 				withContext(Dispatchers.IO) { ensureHtmlTextLength(index) }
-				if (publisherHtmlView?.chapter == index) scheduleProgress()
+				if (publisherHtmlView === web && web.chapter == index) notifyProgress()
 				// Match the visual prefetch window; only cache text lengths, not decoded images.
 				for (neighbour in listOf(index + 1, index - 1, index + 2)) {
 					withContext(Dispatchers.IO) { ensureHtmlTextLength(neighbour) }
 				}
 			}
 		}
-		if (chapter.content != null || chapter.htmlTextLength != null) scheduleProgress()
+		// Publish page turns and chapter changes immediately; a delayed UI update
+		// must not leave the history tracker on the previous chapter when closing.
+		if (web.pageCount > 0 || viewModel.getCurrentState()?.chapterId != chapter.id) notifyProgress()
+		else if (htmlTextMaps.get(web.chapter) != null) scheduleProgress()
 	}
 
 	private fun destroyHtmlView() {
@@ -1717,6 +1774,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		htmlProgressJob?.cancel()
 		htmlProgressJob = null
 		htmlLoadingChapter = -1
+		htmlNavigationPending = false
+		htmlNavigationVersion = Long.MIN_VALUE
 		val web = publisherHtmlView
 		publisherHtmlView = null
 		web?.dispose()

@@ -536,17 +536,19 @@ internal class PublisherHtmlView(
 						if(changed){f.append(document.createTextNode(t.slice(last)));n.replaceWith(f);}
 					}
 				}
-				const count=$pageEndScript($paged);
+				const count=$pageEndScript($paged,$width,$height);
+				const pageWidth=document.documentElement.clientWidth||window.innerWidth;
 				const p=$PUBLISHER_TEXT_POSITION_SCRIPT;
 				window.__dsTextPosition=p;
 				const result={};
 				const saved=$savedJson;
 				if(saved&&!saved.exact&&saved.anchor>=0){
 					const point=p.locate(document,saved.anchor,saved.quote||'');
-					if(point){result.page=Math.floor((point.x+window.scrollX+1)/window.innerWidth);result.y=point.y+window.scrollY-saved.inset;}
+					if(point){result.page=Math.floor((point.x+window.scrollX+1)/pageWidth);result.y=point.y+window.scrollY-saved.inset;}
 				}
-				if($paged&&count!==$cachedCount)result.anchors=p.pages(document,window.innerWidth,count);
+				if($paged&&count!==$cachedCount)result.anchors=p.pages(document,pageWidth,count);
 				result.count=count;
+				if($paged)result.geometry={viewportWidth:pageWidth,viewportHeight:document.documentElement.clientHeight,bodyHeight:body.offsetHeight,scrollWidth:document.documentElement.scrollWidth,scale:window.visualViewport?.scale};
 				return result;
 			})()
 		""".trimIndent()
@@ -554,6 +556,7 @@ internal class PublisherHtmlView(
 			if (disposed || revision != ticket) return@evaluateJavascript
 			startupLog("chapter style and page mapping complete")
 			val anchorTarget = runCatching { JSONObject(json) }.getOrNull()
+			if (paged) android.util.Log.d("HtmlReaderStartup", "pagination pages=${anchorTarget?.optInt("count")} geometry=${anchorTarget?.optJSONObject("geometry")} native=${width}x${height}")
 			val anchors = anchorTarget?.optJSONArray("anchors")
 			pageAnchors = if (anchors == null) cachedAnchors?.takeIf { it.size == anchorTarget?.optInt("count", -1) }.orEmpty()
 			else List(anchors.length()) { i ->

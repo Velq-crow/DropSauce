@@ -667,6 +667,7 @@ class ReaderViewModel @Inject constructor(
      */
     private suspend fun isStoredCopyEnough(manga: Manga): Boolean {
         val chapterId = savedStateHandle.get<ReaderState>(ReaderIntent.EXTRA_STATE)?.chapterId
+            ?: (if (manga.isEpub && settings.isEpubHtmlRendererEnabled) historyUpdateUseCase.pendingState(manga.id)?.chapterId else null)
             ?: historyRepository.getOne(manga)?.chapterId
             ?: return false
         val chapter = manga.findChapterById(chapterId) ?: return false
@@ -971,6 +972,18 @@ class ReaderViewModel @Inject constructor(
         val requestedBranch: String? = savedStateHandle[ReaderIntent.EXTRA_BRANCH]
         // A quick close/reopen must not read history ahead of the previous
         // reader's final save. The process-scope queue contains DB writes only.
+        // The previous reader's final native ReaderState is available immediately
+        // while its transaction is queued. Resume from that exact state instead of
+        // blocking the renderer on a write that has not reached disk yet.
+        if (manga.isEpub && settings.isEpubHtmlRendererEnabled) {
+            val queued = historyUpdateUseCase.pendingState(manga.id)
+            val queuedChapter = queued?.let { manga.findChapterById(it.chapterId) }
+            if (queued != null && queuedChapter != null &&
+                (ReaderIntent.EXTRA_BRANCH !in savedStateHandle || queuedChapter.branch == requestedBranch)) {
+                android.util.Log.d("HtmlReaderStartup", "resume from pending native history")
+                return queued.logChosen(manga, isLoaded, "pending native history")
+            }
+        }
         val historyWaitStart = android.os.SystemClock.elapsedRealtime()
         historyUpdateUseCase.awaitPendingSave(manga.id)
         if (manga.isEpub && settings.isEpubHtmlRendererEnabled) {

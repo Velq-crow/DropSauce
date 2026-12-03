@@ -62,6 +62,7 @@ internal class PublisherHtmlView(
 	private val continuous get() = !paged && singleArchive && scrollUrl != null && !continuousDisabled
 	private var visibleChapter: Int = -1
 	val chapter: Int get() = originalIndices.getOrNull(visibleChapter) ?: -1
+	val hasStablePosition: Boolean get() = ready && !disposed && visibleChapter in urls.indices
 	private var ready = false
 	private var documentReady = false
 	private var disposed = false
@@ -119,6 +120,8 @@ internal class PublisherHtmlView(
 					cancelChapterTransition()
 					cancelPageAnimation()
 					visibleChapter = target
+					restorePosition = null
+					capturedPosition = null
 					pending = 0.0
 					ready = false
 					documentReady = false
@@ -198,6 +201,7 @@ internal class PublisherHtmlView(
 		ready = false
 		documentReady = false
 		visibleChapter = index
+		capturedPosition = null
 		pending = target
 		loadUrl(urls[index].toString())
 	}
@@ -349,12 +353,13 @@ internal class PublisherHtmlView(
 		openVisible(index, position, saved = restorePosition)
 	}
 
-	private fun restoreJson(saved: PublisherReadingPosition?, forPages: Boolean): String = saved?.json()
-		?.put("exact", saved.paged == forPages && saved.layout == layoutKey())?.toString() ?: "null"
+	private fun restoreJson(saved: PublisherReadingPosition?, forPages: Boolean): String = saved?.let {
+		it.json().put("exact", it.paged == forPages && it.layout == layoutKey()).toString()
+	} ?: "null"
 
 	/** Current precise location; use synchronous page/scroll coordinates even if a JS callback is pending. */
 	fun precisePosition(): PublisherReadingPosition? {
-		if (!ready) return restorePosition
+		if (!ready || disposed) return restorePosition
 		if (visibleChapter !in urls.indices) return null
 		val cached = capturedPosition?.takeIf { capturedChapter == visibleChapter && it.layout == layoutKey() && it.paged == paged }
 		if (paged) return PublisherReadingPosition(true, layoutKey(), pageIndex.toDouble(),
@@ -543,6 +548,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun seek(position: Double, animate: Boolean = false) {
+		restorePosition = null
 		pending = position.coerceIn(0.0, 1.0)
 		if (continuous) { if (visibleChapter >= 0) openContinuous(visibleChapter, pending); return }
 		if (!ready || disposed) return

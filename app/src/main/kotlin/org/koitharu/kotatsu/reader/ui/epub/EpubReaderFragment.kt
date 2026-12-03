@@ -1552,7 +1552,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	override fun switchPageTo(position: Int, smooth: Boolean) {
 		publisherHtmlView?.let { web ->
 			val fraction = if (web.pageCount > 0) position.toDouble() / (web.pageCount - 1).coerceAtLeast(1) else position / 1000.0
-			web.seek(fraction); return
+			web.seek(fraction, smooth && isAnimationEnabled()); return
 		}
 		pagerView?.let {
 			val chapter = pages.getOrNull(it.currentItem)?.chapter ?: return
@@ -1659,7 +1659,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			viewBinding?.readerContainer?.isVerticalReadingMode = true
 			val web = PublisherHtmlView(requireContext(), local,
 				File(requireContext().filesDir, AppSettings.EPUB_CUSTOM_FONT_FILE), ::onHtmlProgress,
-				if (settings.isEpubHideTableOfContentsEnabled) chapters.indices.filter { chapters[it].isTableOfContents }.toSet() else emptySet())
+				if (settings.isEpubHideTableOfContentsEnabled) chapters.indices.filter { chapters[it].isTableOfContents }.toSet() else emptySet(),
+				animatePages = { isAnimationEnabled() })
 			publisherHtmlView = web
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
 			updateHtmlStyle()
@@ -1750,9 +1751,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				append("body p{font-size:1em!important;text-align:$align!important;margin-block-end:" + settings.epubParagraphSpacing.coerceAtLeast(-16) + "px!important;}")
 			}
 			if (isPagedMode) {
-				append("html{overflow-x:auto!important;overflow-y:hidden!important;direction:ltr!important;}")
-				append("body{box-sizing:border-box!important;direction:ltr!important;margin:0!important;padding:" + vertical + "px " + margin + "px!important;height:100vh!important;width:100vw!important;max-width:none!important;column-width:calc(100vw - " + (margin * 2) + "px)!important;column-gap:" + (margin * 2) + "px!important;column-fill:auto!important;overflow:visible!important;}")
-				append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:calc(100vh - " + (vertical * 2 + 16) + "px)!important;break-inside:avoid;}")
+				// Use a compact, symmetric margin scale in HTML pagination. The WebView
+				// already excludes the persistent info bar, so don't reserve it again.
+				val pageVertical = (vertical / 2).coerceIn(0, 28)
+				append("html{overflow-x:auto!important;overflow-y:hidden!important;direction:ltr!important;margin:0!important;padding:0!important;overscroll-behavior:none!important;scroll-behavior:auto!important;}")
+				append("body{box-sizing:border-box!important;direction:ltr!important;margin:0!important;padding:" + pageVertical + "px " + margin + "px!important;height:100vh!important;min-height:0!important;max-height:none!important;width:100vw!important;min-width:0!important;max-width:none!important;column-count:1!important;column-width:auto!important;column-gap:" + (margin * 2) + "px!important;column-fill:auto!important;overflow:visible!important;overscroll-behavior:none!important;}")
+				append("body p{orphans:2;widows:2;}")
+				if (!publisher) append("body :is(p,div,section,article){break-inside:auto!important;}")
+				append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:calc(100vh - " + (pageVertical * 2 + 8) + "px)!important;break-inside:avoid;}")
 				append("body :is(table,figure){max-width:100%!important;break-inside:avoid;}")
 			} else if (!publisher) {
 				append("body{box-sizing:border-box!important;margin:0!important;padding:" + vertical + "px " + margin + "px!important;}")

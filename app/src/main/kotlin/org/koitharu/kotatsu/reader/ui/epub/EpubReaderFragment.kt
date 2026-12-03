@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.reader.ui.epub
 
+import org.koitharu.kotatsu.core.logs.breadcrumb
+
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
@@ -544,6 +546,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}
 			val offset = ReaderState.decodeEpubOffset(state.scroll)
 				?: (locatorLength(chapter).toLong() * state.scroll.coerceIn(0, 1000) / 1000).toInt()
+			if (wantsHtml()) breadcrumb("HtmlReader") {
+				"resume chapterId=${state.chapterId} chapterIndex=$chapter page=${state.page} scroll=${state.scroll} " +
+					"exactOffset=${ReaderState.decodeEpubOffset(state.scroll)} mappedOffset=$offset " +
+					"textLength=${locatorLength(chapter)} mapReady=${htmlTextMaps.get(chapter) != null} " +
+					"navigationVersion=$navigationVersion paged=$isPagedMode"
+			}
 			renderMode(
 				Locator(chapter, offset),
 				state.page.takeIf { isPagedMode },
@@ -1587,6 +1595,13 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (chapters.isEmpty()) return null
 		publisherHtmlView?.let { web ->
 			val state = htmlReaderState(web) ?: viewModel.getCurrentState()
+			breadcrumb("HtmlReader") {
+				"capture chapterId=${state?.chapterId} page=${state?.page} scroll=${state?.scroll} " +
+					"exactOffset=${state?.let { ReaderState.decodeEpubOffset(it.scroll) }} " +
+					"mapReady=${htmlTextMaps.get(web.chapter) != null} anchorUsable=${web.textAnchor()?.index} " +
+					"navigationPending=$htmlNavigationPending navigationVersion=$htmlNavigationVersion " +
+					"currentVersion=${viewModel.epubNavigationVersion} ${web.diagnosticPosition()}"
+			}
 			return state
 		}
 		if (wantsHtml() && verticalView == null && pagerView == null) return viewModel.getCurrentState()
@@ -1762,6 +1777,11 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			val downloaded = if (remote != null) documents.mapNotNull { chapter ->
 				chapter.archive?.let { it to chapter.entry.trimStart('/') }
 			}.toSet() else emptySet()
+			breadcrumb("HtmlReader") {
+				"content sources chapters=${documents.size} archives=${documents.mapNotNull { it.archive }.distinct().size} " +
+					"archiveChapters=${documents.count { it.archive != null }} remoteChapters=${remoteEntries.size} " +
+					"downloadedChapters=${downloaded.size} publisherStyle=${settings.isEpubPublisherStyleEnabled}"
+			}
 			renderGeneration++
 			restoring = false
 			viewBinding?.root?.removeCallbacks(rebuildRunnable)
@@ -1800,6 +1820,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			// Do not persist an error document as reading progress. The native reader
 			// already has a retryable chapter-error UI; keep the setting for future books.
 			val locator = if (lastLocator.chapter == web.chapter) lastLocator else Locator(web.chapter, 0)
+			breadcrumb("HtmlReader") { "remote load failed; native fallback ${web.diagnosticPosition()}" }
 			htmlSourceFailed = true
 			setChapterLoading(false)
 			renderMode(locator)

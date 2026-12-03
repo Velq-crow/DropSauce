@@ -584,6 +584,17 @@ class ReaderActivity :
     }
 
     override fun onContentTap(rawX: Float, rawY: Float): Boolean {
+        val epub = readerManager.currentReader as? EpubReaderFragment
+        if (epub != null && isReaderResumed() && epub.onHtmlContentTap(rawX, rawY) {
+                // EPUB tap zones only use the horizontal fraction. A delayed miss must
+                // still go through the same action, rather than swallowing normal taps.
+                if (readerManager.currentReader === epub && isReaderResumed()) {
+                    val origin = IntArray(2)
+                    viewBinding.root.getLocationOnScreen(origin)
+                    val fraction = ((rawX - origin[0]) / viewBinding.root.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onGridTouch(TapGridArea.CENTER, fraction)
+                }
+            }) return true
         pdfSelection?.let {
             it.clearSelection()
             return true

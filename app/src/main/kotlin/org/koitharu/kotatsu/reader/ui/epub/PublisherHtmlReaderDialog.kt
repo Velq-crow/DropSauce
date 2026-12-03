@@ -11,29 +11,44 @@ import java.util.zip.ZipFile
 internal data class PublisherHtmlChapter(val archive: File?, val entry: String, val title: String)
 
 /**
- * Each archive has its own synthetic HTTPS origin. Relative and root-relative links resolve as
- * usual, but no URL is ever fetched from the network or mapped onto the device filesystem.
+ * Each archive has its own synthetic HTTPS origin. For a downloaded novel backed by one
+ * archive, remote chapters share that origin under a reserved path so the sandboxed continuous
+ * reader can measure both. Archive paths stay unchanged; only registered remote resources are
+ * fetched through PublisherRemoteContent. No URL maps directly onto the device filesystem.
  * Zip streams are opened on WebView's request thread and closed by WebView after consumption.
  */
 internal class PublisherHtmlResources(private val archives: List<File>, private val customFont: File? = null, private val remote: PublisherRemoteContent? = null, private val downloaded: Set<Pair<File, String>> = emptySet()) : java.io.Closeable {
 	private val lock = Any()
 	private val opened = HashMap<Int, ZipFile>()
 	@Volatile private var closed = false
+	private val sharedRemoteOrigin = archives.size == 1 && remote?.hasChapters == true
+	val supportsContinuous: Boolean get() = archives.size <= 1
 
 	fun urlFor(archive: File?, entry: String): Uri {
-		val index = if (archive == null && remote?.hasChapters == true) archives.size else archives.indexOf(archive)
+		val remoteChapter = archive == null && remote?.hasChapters == true
+		val index = if (remoteChapter) if (sharedRemoteOrigin) 0 else archives.size else archives.indexOf(archive)
 		require(index >= 0)
+		val path = if (remoteChapter && sharedRemoteOrigin &&
+			entry != SCROLL_DOCUMENT_PATH && entry != CUSTOM_FONT_PATH) mixedRemotePath(entry) else entry
 		return Uri.Builder().scheme("https").authority(host(index)).apply {
-			entry.trimStart('/').split('/').forEach { appendPath(it) }
+			path.trimStart('/').split('/').forEach { appendPath(it) }
 		}.build()
 	}
 
 	fun isLocal(uri: Uri): Boolean = archiveIndex(uri) != null
-	fun isRemote(uri: Uri): Boolean = archiveIndex(uri) == archives.size && remote?.hasChapters == true
+	/** Logical remote entry, not the synthetic routing path used by Chromium. */
+	fun remoteChapterEntry(uri: Uri): String? {
+		val index = archiveIndex(uri) ?: return null
+		val entry = safeEntry(uri.path) ?: return null
+		if (remote?.hasChapters != true) return null
+		return if (sharedRemoteOrigin) mixedRemoteEntry(entry)
+		else entry.takeIf { index == archives.size && it != SCROLL_DOCUMENT_PATH && it != CUSTOM_FONT_PATH }
+	}
 
 	private fun archiveIndex(uri: Uri): Int? {
 		if (uri.scheme != "https" || uri.port != -1 || uri.userInfo != null) return null
-		return (0 until (archives.size + if (remote?.hasChapters == true) 1 else 0)).firstOrNull { uri.host == host(it) }
+		val count = archives.size + if (remote?.hasChapters == true && !sharedRemoteOrigin) 1 else 0
+		return (0 until count).firstOrNull { uri.host == host(it) }
 	}
 
 	fun response(uri: Uri, method: String): WebResourceResponse {
@@ -42,9 +57,11 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 		val entryName = safeEntry(uri.path) ?: return error(404, "Not Found")
 		if (closed) return error(404, "Not Found")
 		// Remote requests never hold the ZIP lock across network I/O.
-		if ((index == archives.size && entryName != SCROLL_DOCUMENT_PATH && entryName != CUSTOM_FONT_PATH) ||
-			(remote != null && entryName.startsWith("__dropsauce_remote_asset__/"))) {
-			val resource = remote?.load(entryName) ?: return error(404, "Not Found")
+		val remoteEntry = remoteChapterEntry(uri) ?: entryName.takeIf {
+			remote != null && it.startsWith("__dropsauce_remote_asset__/")
+		}
+		if (remoteEntry != null) {
+			val resource = remote?.load(remoteEntry) ?: return error(404, "Not Found")
 			return WebResourceResponse(resource.mime, resource.encoding, 200, "OK", headers, ByteArrayInputStream(resource.bytes))
 		}
 		return synchronized(lock) {
@@ -117,6 +134,11 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 	companion object {
 		internal const val SCROLL_DOCUMENT_PATH = "__dropsauce_reader_internal__/scroll.html"
 		internal const val CUSTOM_FONT_PATH = "__dropsauce_reader_internal__/custom-font.ttf"
+		private const val MIXED_REMOTE_PREFIX = "__dropsauce_remote_chapter__/"
+		internal fun mixedRemotePath(entry: String): String = MIXED_REMOTE_PREFIX + entry.trimStart('/')
+		internal fun mixedRemoteEntry(entry: String): String? =
+			entry.takeIf { it.startsWith(MIXED_REMOTE_PREFIX) }?.removePrefix(MIXED_REMOTE_PREFIX)?.let(::safeEntry)
+
 		private const val MAX_XHTML_REPAIR_BYTES = 4L * 1024 * 1024
 		private const val MAX_RESOURCE_BYTES = 64L * 1024 * 1024
 		private fun host(index: Int) = "epub-" + index + ".invalid"

@@ -182,6 +182,7 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    return r;
  }
  function selection(d){
+   clampPageSelection(d);
    const sel=d.defaultView.getSelection();
    if(!sel||sel.isCollapsed||!sel.rangeCount)return null;
    const r=sel.getRangeAt(0),idx=index(d);
@@ -207,6 +208,66 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const rect=rectAt(d.createRange(),item,k);
    if(rect.height<=0||y<rect.top-4||y>rect.bottom+4||x<rect.left-16||x>rect.right+16)return null;
    return anchor(idx,item.start+k);
+ }
+ // A paginated document contains many CSS columns in one DOM. Chromium's
+ // default drag can select through the next column. Clamp the DOM range to
+ // the actual text bounds of the page on which selection started.
+ const pageLocks=new WeakMap();
+ function pageBounds(d,page,width){
+   const idx=index(d),range=d.createRange(),scroll=d.defaultView.scrollX;
+   const left=page*width,right=left+width;
+   const inPage=b=>b.width>0&&b.height>0&&b.right+scroll>left+0.5&&b.left+scroll<right-0.5;
+   const column=(item,i)=>Math.floor((rectAt(range,item,i).left+scroll+1)/width);
+   let first=null,last=null;
+   for(const item of idx.list){
+     range.selectNodeContents(item.node);
+     if(!Array.from(range.getClientRects()).some(inPage))continue;
+     let lo=0,hi=item.offsets.length;
+     while(lo<hi){const m=(lo+hi)>>>1;if(column(item,m)<page)lo=m+1;else hi=m;}
+     const a=lo;
+     hi=item.offsets.length;
+     while(lo<hi){const m=(lo+hi)>>>1;if(column(item,m)<=page)lo=m+1;else hi=m;}
+     const b=lo-1;
+     if(a>b||!inPage(rectAt(range,item,a))||!inPage(rectAt(range,item,b)))continue;
+     if(!first)first={node:item.node,offset:item.offsets[a]};
+     last={node:item.node,offset:item.offsets[b]+1};
+   }
+   if(!first||!last)return null;
+   const bounds=d.createRange();
+   bounds.setStart(first.node,first.offset);bounds.setEnd(last.node,last.offset);
+   return bounds;
+ }
+ function clampPageSelection(d){
+   const lock=pageLocks.get(d),sel=d.defaultView.getSelection();
+   if(!lock||lock.updating||!sel||sel.isCollapsed||!sel.rangeCount)return;
+   const limits=lock.bounds,r=sel.getRangeAt(0);
+   // Compare collapsed endpoints using comparePoint, which also handles
+   // text spanning multiple elements and paragraphs.
+   const start=limits.comparePoint(r.startContainer,r.startOffset);
+   const end=limits.comparePoint(r.endContainer,r.endOffset);
+   if(start>0||end<0){sel.removeAllRanges();return;}
+   if(start===0&&end===0)return;
+   const backwards=sel.anchorNode===r.endContainer&&sel.anchorOffset===r.endOffset;
+   const a=start<0?[limits.startContainer,limits.startOffset]:[r.startContainer,r.startOffset];
+   const b=end>0?[limits.endContainer,limits.endOffset]:[r.endContainer,r.endOffset];
+   lock.updating=true;
+   try{sel.setBaseAndExtent(...(backwards?b:a),...(backwards?a:b));}
+   finally{lock.updating=false;}
+ }
+ function unlockPage(d){
+   const old=pageLocks.get(d);
+   if(old){d.removeEventListener('selectionchange',old.listener);pageLocks.delete(d);}
+ }
+ function lockPage(d,page){
+   unlockPage(d);
+   const width=d.documentElement.clientWidth||d.defaultView.innerWidth;
+   const bounds=width>0?pageBounds(d,page,width):null;
+   if(!bounds){clearSelection(d);return false;}
+   const listener=()=>clampPageSelection(d);
+   pageLocks.set(d,{bounds,listener,updating:false});
+   d.addEventListener('selectionchange',listener);
+   clampPageSelection(d);
+   return true;
  }
  function clearSelection(d){d.defaultView.getSelection()?.removeAllRanges();}
  // CSS Custom Highlight ranges paint without changing text nodes, line breaks,
@@ -239,6 +300,6 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    if(rect.top>=y&&rect.bottom<=y+height)return null;
    return {y:Math.max(0,rect.top+d.defaultView.scrollY-height/3)};
  }
- return {capture,locate,pages,invalidate,invalidateGeometry,selection,point,clearSelection,decorate,follow};
+ return {capture,locate,pages,invalidate,invalidateGeometry,selection,point,clearSelection,decorate,follow,lockPage,unlockPage};
 })()
 """

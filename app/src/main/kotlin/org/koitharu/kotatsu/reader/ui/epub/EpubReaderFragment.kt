@@ -1415,6 +1415,20 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (selectedHighlight(selection) == null) addHighlight(selection, showToast = false)
 	}
 
+	private fun availableHtmlTextActions(selected: PublisherHtmlTextSelection): Set<Int> = buildSet {
+		if (DictionarySheet.isWord(selected.text)) add(PublisherHtmlView.TEXT_DICTIONARY)
+		val map = htmlTextMaps.get(selected.chapter)
+		if (map == null) {
+			add(PublisherHtmlView.TEXT_HIGHLIGHT)
+		} else {
+			val range = map.nativeRange(selected.start, selected.end, selected.text)
+			if (range != null) {
+				val selection = SelectedText(selected.chapter, range.first, range.last + 1, selected.text)
+				add(if (selectedHighlight(selection) == null) PublisherHtmlView.TEXT_HIGHLIGHT else PublisherHtmlView.TEXT_REMOVE_HIGHLIGHT)
+			}
+		}
+	}
+
 	/** Reuse the original database and dictionary UI with a verified DOM/native range. */
 	private fun onHtmlTextAction(web: PublisherHtmlView, action: Int, selected: PublisherHtmlTextSelection) {
 		if (publisherHtmlView !== web) return
@@ -1930,6 +1944,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				animatePages = { isAnimationEnabled() }, remote = remote, downloaded = downloaded)
 			publisherHtmlView = web
 			web.onTextAction = { action, selection -> onHtmlTextAction(web, action, selection) }
+			web.availableTextActions = ::availableHtmlTextActions
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
 			updateHtmlStyle()
 			htmlNavigationPending = true

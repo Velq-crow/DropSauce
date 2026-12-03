@@ -15,13 +15,13 @@ internal data class PublisherHtmlChapter(val archive: File?, val entry: String, 
  * usual, but no URL is ever fetched from the network or mapped onto the device filesystem.
  * Zip streams are opened on WebView's request thread and closed by WebView after consumption.
  */
-internal class PublisherHtmlResources(private val archives: List<File>, private val customFont: File? = null, private val remote: PublisherRemoteContent? = null) : java.io.Closeable {
+internal class PublisherHtmlResources(private val archives: List<File>, private val customFont: File? = null, private val remote: PublisherRemoteContent? = null, private val downloaded: Set<Pair<File, String>> = emptySet()) : java.io.Closeable {
 	private val lock = Any()
 	private val opened = HashMap<Int, ZipFile>()
 	@Volatile private var closed = false
 
 	fun urlFor(archive: File?, entry: String): Uri {
-		val index = if (archive == null && remote != null) archives.size else archives.indexOf(archive)
+		val index = if (archive == null && remote?.hasChapters == true) archives.size else archives.indexOf(archive)
 		require(index >= 0)
 		return Uri.Builder().scheme("https").authority(host(index)).apply {
 			entry.trimStart('/').split('/').forEach { appendPath(it) }
@@ -29,10 +29,11 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 	}
 
 	fun isLocal(uri: Uri): Boolean = archiveIndex(uri) != null
+	fun isRemote(uri: Uri): Boolean = archiveIndex(uri) == archives.size && remote?.hasChapters == true
 
 	private fun archiveIndex(uri: Uri): Int? {
 		if (uri.scheme != "https" || uri.port != -1 || uri.userInfo != null) return null
-		return (0 until (archives.size + if (remote != null) 1 else 0)).firstOrNull { uri.host == host(it) }
+		return (0 until (archives.size + if (remote?.hasChapters == true) 1 else 0)).firstOrNull { uri.host == host(it) }
 	}
 
 	fun response(uri: Uri, method: String): WebResourceResponse {
@@ -41,7 +42,8 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 		val entryName = safeEntry(uri.path) ?: return error(404, "Not Found")
 		if (closed) return error(404, "Not Found")
 		// Remote requests never hold the ZIP lock across network I/O.
-		if (index == archives.size && entryName != SCROLL_DOCUMENT_PATH && entryName != CUSTOM_FONT_PATH) {
+		if ((index == archives.size && entryName != SCROLL_DOCUMENT_PATH && entryName != CUSTOM_FONT_PATH) ||
+			(remote != null && entryName.startsWith("__dropsauce_remote_asset__/"))) {
 			val resource = remote?.load(entryName) ?: return error(404, "Not Found")
 			return WebResourceResponse(resource.mime, resource.encoding, 200, "OK", headers, ByteArrayInputStream(resource.bytes))
 		}
@@ -66,6 +68,18 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 					return@synchronized error(404, "Not Found")
 				}
 				val mime = resourceMime(entryName)
+				// Generated downloads keep online illustration URLs. Register those only
+				// for known downloaded chapters; imported EPUBs remain completely offline.
+				if (remote != null && (archives[index] to entryName) in downloaded &&
+					entry.size in 1L..MAX_XHTML_REPAIR_BYTES && (mime == "application/xhtml+xml" || mime == "text/html")) {
+					val bytes = zip.getInputStream(entry).use { input ->
+						val data = ByteArray(entry.size.toInt())
+						java.io.DataInputStream(input).readFully(data)
+						data
+					}
+					val document = remote.rewriteDownloaded(bytes)
+					return@synchronized WebResourceResponse(document.mime, document.encoding, 200, "OK", headers, ByteArrayInputStream(document.bytes))
+				}
 				// Repair only small XHTML documents. Artwork, fonts, CSS and larger resources
 				// retain the streaming path, and archive entries are never changed on disk.
 				val stream = if (mime == "application/xhtml+xml" && entry.size in 1L..MAX_XHTML_REPAIR_BYTES) {

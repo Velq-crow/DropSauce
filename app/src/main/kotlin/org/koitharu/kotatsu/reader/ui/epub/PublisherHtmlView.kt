@@ -29,8 +29,9 @@ internal class PublisherHtmlView(
 	hiddenChapterIndices: Set<Int> = emptySet(),
 	private val animatePages: () -> Boolean = { true },
 	private val remote: PublisherRemoteContent? = null,
+	downloaded: Set<Pair<File, String>> = emptySet(),
 ) : WebView(context) {
-	private val epubResources = PublisherHtmlResources(chapters.mapNotNull { it.archive }.distinct(), customFont, remote)
+	private val epubResources = PublisherHtmlResources(chapters.mapNotNull { it.archive }.distinct(), customFont, remote, downloaded)
 	private val originalChapterCount = chapters.size
 	private val originalIndices = PublisherTocPages.visibleIndices(chapters.size, hiddenChapterIndices)
 	private val urls = originalIndices.map { index -> chapters[index].let { epubResources.urlFor(it.archive, it.entry) } }
@@ -69,7 +70,7 @@ internal class PublisherHtmlView(
 	private val continuous get() = !paged && singleArchive && scrollUrl != null && !continuousDisabled
 	private var visibleChapter: Int = -1
 	val chapter: Int get() = originalIndices.getOrNull(visibleChapter) ?: -1
-	val chapterLoadFailed: Boolean get() = visibleChapter in urls.indices &&
+	val chapterLoadFailed: Boolean get() = visibleChapter in urls.indices && epubResources.isRemote(urls[visibleChapter]) &&
 		remote?.failed(urls[visibleChapter].path.orEmpty().removePrefix("/")) == true
 	val hasStablePosition: Boolean get() = ready && !disposed && visibleChapter in urls.indices && !chapterLoadFailed
 	private var ready = false
@@ -402,7 +403,7 @@ internal class PublisherHtmlView(
 				val repeat = snapshotAgain || scrollSeekPending || !ready || result?.optBoolean("ready") != true
 				snapshotAgain = false
 				if (repeat) {
-					if (snapshotRetries++ < (if (remote != null) 460 else if (initialRestore) 45 else 120)) queueSnapshot()
+					if (snapshotRetries++ < (if (remote?.hasChapters == true) 460 else if (initialRestore) 45 else 120)) queueSnapshot()
 					else if (scrollSeekPending && !ready) fallbackToSingleChapter()
 				}
 			}

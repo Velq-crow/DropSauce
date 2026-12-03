@@ -1754,11 +1754,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				}
 			}
 			val source = chapterContent as? HybridContentSource
-			val remote = if (remoteEntries.isNotEmpty() && source != null) {
+			val remote = if (source?.hasRemote == true) {
 				PublisherRemoteContent(remoteEntries, source::loadHtml,
 					{ url -> source.resolveExternalLink(url, url) },
 					{ url -> source.loadResource(url, httpClient) })
 			} else null
+			val downloaded = if (remote != null) documents.mapNotNull { chapter ->
+				chapter.archive?.let { it to chapter.entry.trimStart('/') }
+			}.toSet() else emptySet()
 			renderGeneration++
 			restoring = false
 			viewBinding?.root?.removeCallbacks(rebuildRunnable)
@@ -1774,7 +1777,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			val web = PublisherHtmlView(requireContext(), documents,
 				File(requireContext().filesDir, AppSettings.EPUB_CUSTOM_FONT_FILE), ::onHtmlProgress,
 				if (settings.isEpubHideTableOfContentsEnabled) chapters.indices.filter { chapters[it].isTableOfContents }.toSet() else emptySet(),
-				animatePages = { isAnimationEnabled() }, remote = remote)
+				animatePages = { isAnimationEnabled() }, remote = remote, downloaded = downloaded)
 			publisherHtmlView = web
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
 			updateHtmlStyle()

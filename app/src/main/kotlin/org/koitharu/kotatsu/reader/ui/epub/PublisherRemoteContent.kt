@@ -25,6 +25,7 @@ internal class PublisherRemoteContent(
 	private val assets = LruCache<String, Asset>(2048)
 	private val failures = ConcurrentHashMap.newKeySet<String>()
 
+	val hasChapters: Boolean get() = chapters.isNotEmpty()
 	fun failed(entry: String) = entry in failures
 
 	fun load(entry: String): Resource? {
@@ -32,35 +33,9 @@ internal class PublisherRemoteContent(
 			return runCatching {
 				val raw = loadHtml(url)
 				require(raw.isNotBlank() && raw.length <= MAX_HTML_CHARS)
-				val doc = Jsoup.parse(raw)
-				val base = chapterBase(url)
-				doc.select("base,script,iframe,object,embed,form,meta[http-equiv]").remove()
-				for (element in doc.select("img[src],image,source[src],video[poster]")) {
-					for (attr in listOf("src", "href", "xlink:href", "poster")) {
-						if (element.hasAttr(attr)) {
-							val value = element.attr(attr)
-							val mapped = reference(base, value, false)
-							if (mapped == null) element.removeAttr(attr) else element.attr(attr, mapped)
-						}
-					}
-				}
-				// Keep the fallback src, not an unregistered responsive network URL.
-				doc.select("[srcset]").removeAttr("srcset")
-				for (element in doc.select("link[href]")) {
-					if (!element.attr("rel").split(' ').any { it.equals("stylesheet", true) }) {
-						element.remove()
-						continue
-					}
-					val mapped = reference(base, element.attr("href"), true)
-					if (mapped == null) element.remove() else element.attr("href", mapped)
-				}
-				for (element in doc.select("[style]")) element.attr("style", rewriteCss(base, element.attr("style")))
-				for (element in doc.select("style")) {
-					val css = rewriteCss(base, element.data())
-					element.empty().appendChild(DataNode(css))
-				}
+				val resource = rewriteDocument(raw, chapterBase(url), false)
 				failures.remove(entry)
-				Resource("text/html", "UTF-8", doc.outerHtml().toByteArray(Charsets.UTF_8))
+				resource
 			}.getOrElse {
 				failures.add(entry)
 				// Never include the failed URL, exception, or source HTML in the error page.
@@ -99,30 +74,64 @@ internal class PublisherRemoteContent(
 		}.getOrNull()
 	}
 
+	/** Only called for chapters belonging to an extension's downloaded novel. */
+	fun rewriteDownloaded(bytes: ByteArray): Resource = rewriteDocument(bytes.toString(Charsets.UTF_8), null, true)
+
+	private fun rewriteDocument(raw: String, base: String?, keepArchivePaths: Boolean): Resource {
+		val doc = Jsoup.parse(raw)
+		doc.select("base,script,iframe,object,embed,form,meta[http-equiv]").remove()
+		for (element in doc.select("img[src],image,source[src],video[poster]")) {
+			for (attr in listOf("src", "href", "xlink:href", "poster")) {
+				if (element.hasAttr(attr)) {
+					val value = element.attr(attr)
+					val mapped = reference(base, value, false, keepArchivePaths)
+					if (mapped == null) element.removeAttr(attr) else element.attr(attr, mapped)
+				}
+			}
+		}
+		// Keep the fallback src, not an unregistered responsive network URL.
+		doc.select("[srcset]").removeAttr("srcset")
+		for (element in doc.select("link[href]")) {
+			if (!element.attr("rel").split(' ').any { it.equals("stylesheet", true) }) {
+				element.remove()
+				continue
+			}
+			val mapped = reference(base, element.attr("href"), true, keepArchivePaths)
+			if (mapped == null) element.remove() else element.attr("href", mapped)
+		}
+		for (element in doc.select("[style]")) element.attr("style", rewriteCss(base, element.attr("style"), keepArchivePaths))
+		for (element in doc.select("style")) {
+			val css = rewriteCss(base, element.data(), keepArchivePaths)
+			element.empty().appendChild(DataNode(css))
+		}
+		return Resource("text/html", "UTF-8", doc.outerHtml().toByteArray(Charsets.UTF_8))
+	}
+
 	private fun isAssetMime(mime: String) = mime.startsWith("image/") || mime.startsWith("font/") ||
 		mime == "application/font-woff" || mime == "application/vnd.ms-opentype"
 
-	private fun reference(base: String?, value: String, stylesheet: Boolean): String? {
+	private fun reference(base: String?, value: String, stylesheet: Boolean, keepArchivePaths: Boolean = false): String? {
 		val raw = value.trim()
 		if (raw.startsWith("#") || (!stylesheet && raw.startsWith("data:", true))) return raw
-		val url = resolveHttp(base, raw) ?: return null
+		val url = resolveHttp(base, raw) ?: if (keepArchivePaths && raw.isNotBlank() &&
+			!raw.startsWith("//") && runCatching { !URI(raw.replace(" ", "%20")).isAbsolute }.getOrDefault(false)) return raw else return null
 		val key = MessageDigest.getInstance("SHA-256")
 			.digest(("$stylesheet:$url").toByteArray(Charsets.UTF_8))
 			.joinToString("") { "%02x".format(it.toInt() and 0xff) }
 		val entry = "__dropsauce_remote_asset__/$key"
 		assets.put(entry, Asset(url, stylesheet))
-		return "/$entry"
+		return "/$entry" + URI(url).rawFragment?.let { "#$it" }.orEmpty()
 	}
 
-	private fun rewriteCss(base: String?, css: String): String {
+	private fun rewriteCss(base: String?, css: String, keepArchivePaths: Boolean = false): String {
 		val imports = IMPORT.replace(css) { match ->
-			val path = reference(base, match.groupValues[1].ifBlank { match.groupValues[2] }.ifBlank { match.groupValues[3] }, true)
+			val path = reference(base, match.groupValues[1].ifBlank { match.groupValues[2] }.ifBlank { match.groupValues[3] }, true, keepArchivePaths)
 			if (path == null) "@import url('about:blank')" else "@import url('$path')"
 		}
 		return URL.replace(imports) { match ->
 			val value = match.groupValues[1].ifBlank { match.groupValues[2] }.ifBlank { match.groupValues[3] }.trim()
 			if (value.startsWith("/__dropsauce_remote_asset__/")) match.value
-			else "url('" + (reference(base, value, false) ?: "about:blank") + "')"
+			else "url('" + (reference(base, value, false, keepArchivePaths) ?: "about:blank") + "')"
 		}
 	}
 

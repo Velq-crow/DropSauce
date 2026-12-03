@@ -60,8 +60,24 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 					return@synchronized error(404, "Not Found")
 				}
 				val mime = resourceMime(entryName)
-				// Null encoding lets Chromium use the document's XML/HTML/CSS encoding declaration.
-				WebResourceResponse(mime, null, 200, "OK", headers, zip.getInputStream(entry))
+				// Repair only small XHTML documents. Artwork, fonts, CSS and larger resources
+				// retain the streaming path, and archive entries are never changed on disk.
+				val stream = if (mime == "application/xhtml+xml" && entry.size in 1L..MAX_XHTML_REPAIR_BYTES) {
+					val bytes = zip.getInputStream(entry).use { input ->
+						val buffer = ByteArray(entry.size.toInt())
+						var offset = 0
+						while (offset < buffer.size) {
+							val count = input.read(buffer, offset, buffer.size - offset)
+							if (count <= 0) break
+							offset += count
+						}
+						if (offset == buffer.size && input.read() == -1) buffer else null
+					}
+					if (bytes == null) zip.getInputStream(entry)
+					else ByteArrayInputStream(PublisherXhtmlCompatibility.repair(bytes))
+				} else zip.getInputStream(entry)
+				// Null encoding lets Chromium use the original encoding declaration.
+				WebResourceResponse(mime, null, 200, "OK", headers, stream)
 			}.getOrElse { error(404, "Not Found") }
 		}
 	}
@@ -81,6 +97,7 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 	companion object {
 		internal const val SCROLL_DOCUMENT_PATH = "__dropsauce_reader_internal__/scroll.html"
 		internal const val CUSTOM_FONT_PATH = "__dropsauce_reader_internal__/custom-font.ttf"
+		private const val MAX_XHTML_REPAIR_BYTES = 4L * 1024 * 1024
 		private const val MAX_RESOURCE_BYTES = 64L * 1024 * 1024
 		private fun host(index: Int) = "epub-" + index + ".invalid"
 		private val headers = mapOf(

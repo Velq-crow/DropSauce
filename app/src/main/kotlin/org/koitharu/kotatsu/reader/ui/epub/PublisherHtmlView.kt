@@ -35,6 +35,8 @@ internal class PublisherHtmlView(
 	private var snapshotInFlight = false
 	private var snapshotAgain = false
 	private var scrollSeekPending = false
+	private var scrollSeekGeneration = 0
+	private var snapshotRetries = 0
 	private val continuous get() = !paged && singleArchive && scrollUrl != null
 	var chapter: Int = -1
 		private set
@@ -170,6 +172,8 @@ internal class PublisherHtmlView(
 		scrollFraction = position
 		pending = position
 		scrollSeekPending = true
+		scrollSeekGeneration++
+		snapshotRetries = 0
 		ready = false
 		if (scrollHostLoaded) {
 			evaluateJavascript("window.dsReader?.seek($index,$position)") { queueSnapshot() }
@@ -208,9 +212,11 @@ internal class PublisherHtmlView(
 			if (disposed || !continuous || !scrollHostLoaded) return@postDelayed
 			snapshotInFlight = true
 			val ticket = revision
+			val seekTicket = scrollSeekGeneration
 			evaluateJavascript("window.dsReader?.snapshot()") { json ->
 				snapshotInFlight = false
 				if (disposed || !continuous || ticket != revision) return@evaluateJavascript
+				if (seekTicket != scrollSeekGeneration) { queueSnapshot(); return@evaluateJavascript }
 				val result = runCatching { JSONObject(json) }.getOrNull()
 				val index = result?.optInt("chapter", -1) ?: -1
 				if (index in urls.indices && result != null && result.optBoolean("ready")) {
@@ -218,14 +224,14 @@ internal class PublisherHtmlView(
 						chapter = index
 						scrollFraction = result.optDouble("fraction", 0.0).coerceIn(0.0, 1.0)
 						scrollSeekPending = false
+						snapshotRetries = 0
 						ready = true
 						onProgress()
 					}
 				}
-				if (snapshotAgain || scrollSeekPending || !ready) {
-					snapshotAgain = false
-					queueSnapshot()
-				}
+				val repeat = snapshotAgain || scrollSeekPending || !ready || result?.optBoolean("ready") != true
+				snapshotAgain = false
+				if (repeat && snapshotRetries++ < 120) queueSnapshot()
 			}
 		}, 65L)
 	}
@@ -330,7 +336,7 @@ internal class PublisherHtmlView(
 
 	override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
 		super.onScrollChanged(l, t, oldl, oldt)
-		if (continuous) queueSnapshot() else if (ready && !disposed) onProgress()
+		if (continuous) { snapshotRetries = 0; queueSnapshot() } else if (ready && !disposed) onProgress()
 	}
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {

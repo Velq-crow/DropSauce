@@ -1,0 +1,94 @@
+name: HTML5 APK Size Comparison
+
+on:
+  push:
+    branches: [validation/html5-size]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Measure optimized APK ( ${{ matrix.label }} )
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: upstream
+            sha: db107d56dc8b672ffe5b2989251b0f8ec62bdd7f
+          - label: html5
+            sha: a3e00b7f9219de2304e009ae407ac44f59f0eeeb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+
+      - name: Fetch native dependencies
+        run: |
+          git submodule update --init --depth 1 app/src/main/cpp/libjxl
+          git -C app/src/main/cpp/libjxl submodule update --init --depth 1 \
+            third_party/highway third_party/brotli third_party/skcms
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Build identical optimized variant
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleGithubPreview --no-daemon --stacktrace
+
+      - name: Record unwrapped APK size
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find app/build/outputs/apk/github/preview -name '*.apk' -type f)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one universal preview APK"
+            exit 1
+          fi
+          bytes=$(stat -c %s "${apks[0]}")
+          printf '%s\n' "$bytes" > "${{ matrix.label }}.txt"
+          echo "Commit: $(git rev-parse HEAD)"
+          echo "Raw APK size: $bytes bytes"
+          echo "Raw APK size: $bytes bytes" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: size-${{ matrix.label }}
+          path: ${{ matrix.label }}.txt
+          if-no-files-found: error
+
+  compare:
+    name: Compare APK sizes
+    needs: measure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: size-*
+          merge-multiple: true
+
+      - name: Report change against 0.1 MB budget
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          from pathlib import Path
+          base = int(Path("upstream.txt").read_text())
+          head = int(Path("html5.txt").read_text())
+          delta = head - base
+          print("| Measure | Value |")
+          print("|---|---:|")
+          print(f"| Upstream APK | {base:,} bytes |")
+          print(f"| HTML5 APK | {head:,} bytes |")
+          print(f"| Change | {delta:+,} bytes ({delta/1e6:+.6f} MB; {delta/1024:+.2f} KiB) |")
+          print(f"| Percentage | {100*delta/base:+.3f}% |")
+          print(f"| 100,000-byte limit | {'PASS' if delta <= 100000 else 'OVER BUDGET'} |")
+          PY

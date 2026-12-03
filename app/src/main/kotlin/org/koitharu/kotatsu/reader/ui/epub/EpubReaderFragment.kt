@@ -79,6 +79,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.jsoup.Jsoup
+import org.json.JSONObject
+import org.json.JSONArray
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.bookmarks.domain.Bookmark
 import org.koitharu.kotatsu.bookmarks.domain.BookmarksRepository
@@ -160,6 +162,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private var htmlSourceFailed = false
 	// Text tools still use native selection/TTS for this reader session only.
 	private var nativeTextToolsRequested = false
+	private var htmlFollowedPosition: ReaderTts.Position? = null
+	private var htmlFollowedView: PublisherHtmlView? = null
 	private val htmlTextMaps = android.util.LruCache<Int, PublisherNativeTextMap>(7)
 	private var htmlNavigationVersion = Long.MIN_VALUE
 	private var htmlNavigationPending = false
@@ -226,7 +230,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				}
 			}
 		}
-		viewModel.isHighlightPicking.observe(viewLifecycleOwner) { if (it) useNativeForTextTools() }
+		viewModel.isHighlightPicking.observe(viewLifecycleOwner) { if (it && publisherHtmlView?.supportsTextDecorations == false) useNativeForTextTools() }
 		settings.observeAsFlow(AppSettings.KEY_EPUB_THEME) { epubTheme }
 			.observe(viewLifecycleOwner) {
 				animateColors()
@@ -277,14 +281,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	/** Starts speaking the current chapter from wherever the reader is right now. */
 	fun startTts() {
-		useNativeForTextTools()
+		if (publisherHtmlView?.supportsTextDecorations == false) useNativeForTextTools()
 		val locator = currentLocator().clamped()
 		startTtsAt(locator.chapter, locator.offset)
 	}
 
 	/** While the TTS panel is open, a tap picks the paragraph to read from. */
 	fun setTtsPickMode(value: Boolean) {
-		if (value) useNativeForTextTools()
+		if (value && publisherHtmlView?.supportsTextDecorations == false) useNativeForTextTools()
 		isTtsPickMode = value
 	}
 
@@ -302,7 +306,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun onTtsChapterFinished(chapter: Int) {
-		val next = chapter + 1
+		val next = if (publisherHtmlView != null) ((chapter + 1)..chapters.lastIndex)
+			.firstOrNull { !chapters[it].isTableOfContents } ?: return else chapter + 1
 		if (next > chapters.lastIndex) {
 			return
 		}
@@ -317,10 +322,16 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (chapters.getOrNull(index) == null) {
 			return
 		}
+		val html = publisherHtmlView != null && !nativeTextToolsRequested
 		viewLifecycleOwner.lifecycleScope.launch {
-			val text = withContext(Dispatchers.Default) {
-				ensureChapterLoaded(index)
-				chapters.getOrNull(index)?.content?.toString()
+			val text = withContext(Dispatchers.IO) {
+				if (html) {
+					ensureHtmlTextLength(index)
+					htmlTextMaps.get(index)?.sourceText
+				} else {
+					ensureChapterLoaded(index)
+					chapters.getOrNull(index)?.content?.toString()
+				}
 			}
 			if (!text.isNullOrEmpty()) onLoaded(text)
 		}
@@ -329,6 +340,15 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun onTtsPositionChanged(position: ReaderTts.Position?) {
 		(ttsHighlightHost?.text as? Spannable)?.removeSpan(ttsHighlightSpan)
 		ttsHighlightHost = null
+		htmlFollowedPosition = null
+		publisherHtmlView?.let { web ->
+			if (nativeTextToolsRequested) return@let
+			syncHtmlDecorations(web)
+			if (position != null && position.chapter != web.chapter && !htmlNavigationPending) {
+				goTo(Locator(position.chapter, position.start))
+			}
+			return
+		}
 		if (position == null) {
 			return
 		}
@@ -561,6 +581,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		highlightsJob = viewLifecycleOwner.lifecycleScope.launch {
 			bookmarksRepository.observeBookmarks(manga).collect { bookmarks ->
 				highlights = bookmarks.filter { it.epubHighlight != null }
+				publisherHtmlView?.let(::syncHtmlDecorations)
 				verticalView?.adapter?.notifyDataSetChanged()
 				pagerView?.adapter?.notifyDataSetChanged()
 			}
@@ -1338,6 +1359,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun addHighlight(selection: SelectedText, showToast: Boolean = true) {
 		val manga = viewModel.getMangaOrNull() ?: return
 		val chapter = chapters.getOrNull(selection.chapter) ?: return
+		val length = locatorLength(selection.chapter).coerceAtLeast(1)
+		if (selection.start !in 0 until length || selection.end !in (selection.start + 1)..length) return
 		if (highlights.any {
 				it.chapterId == chapter.id && it.epubHighlight?.let { h ->
 					h.start == selection.start && h.end == selection.end
@@ -1348,10 +1371,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			pageId = UUID.randomUUID().leastSignificantBits and Long.MAX_VALUE,
 			chapterId = chapter.id,
 			page = selection.start,
-			scroll = (selection.start.toLong() * 1000 / chapter.text.length.coerceAtLeast(1)).toInt(),
+			scroll = (selection.start.toLong() * 1000 / length).toInt(),
 			imageUrl = epubHighlightUrl(selection.end, selection.text),
 			createdAt = Instant.now(),
-			percent = selection.start / chapter.text.length.coerceAtLeast(1).toFloat(),
+			percent = selection.start / length.toFloat(),
 		)
 		viewLifecycleOwner.lifecycleScope.launch {
 			withContext(Dispatchers.IO) { bookmarksRepository.addBookmark(bookmark) }
@@ -1364,7 +1387,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val location = textView.tag as? TextLocation ?: return
 		val offset = offsetAt(textView, event) ?: return
 		val text = chapters.getOrNull(location.chapter)?.text?.toString() ?: return
-		val at = (location.baseOffset + offset).coerceIn(0, text.lastIndex)
+		highlightSentence(location.chapter, location.baseOffset + offset, text)
+	}
+
+	private fun highlightSentence(chapter: Int, offset: Int, text: String) {
+		if (text.isEmpty()) return
+		val at = offset.coerceIn(0, text.lastIndex)
 		// Sentences never cross a paragraph, so break within the tapped paragraph only.
 		val paragraphStart = paragraphStart(text, at)
 		val paragraphEnd = text.indexOf('\n', at).let { if (it < 0) text.length else it }
@@ -1379,9 +1407,123 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		while (end > start && text[end - 1].isWhitespace()) end--
 		if (start == end) return
 		viewModel.isHighlightPicking.value = false
-		val selection = SelectedText(location.chapter, start, end, text.substring(start, end))
+		val selection = SelectedText(chapter, start, end, text.substring(start, end))
 		// the sentence lighting up is the feedback - no toast
 		if (selectedHighlight(selection) == null) addHighlight(selection, showToast = false)
+	}
+
+	/** Reuse the original database and dictionary UI with a verified DOM/native range. */
+	private fun onHtmlTextAction(web: PublisherHtmlView, action: Int, selected: PublisherHtmlTextSelection) {
+		if (publisherHtmlView !== web) return
+		if (action == PublisherHtmlView.TEXT_DICTIONARY) {
+			if (DictionarySheet.isWord(selected.text)) {
+				DictionarySheet.show(requireContext(), viewLifecycleOwner.lifecycleScope, httpClient, selected.text)
+			}
+			return
+		}
+		viewLifecycleOwner.lifecycleScope.launch {
+			val map = withContext(Dispatchers.IO) {
+				ensureHtmlTextLength(selected.chapter)
+				htmlTextMaps.get(selected.chapter)
+			}
+			if (publisherHtmlView !== web || map == null) return@launch
+			val range = map.nativeRange(selected.start, selected.end, selected.text)
+			if (range == null) {
+				Toast.makeText(requireContext(), R.string.epub_html_selection_unavailable, Toast.LENGTH_SHORT).show()
+				return@launch
+			}
+			val selection = SelectedText(selected.chapter, range.first, range.last + 1,
+				map.sourceText.substring(range.first, range.last + 1))
+			when (action) {
+				PublisherHtmlView.TEXT_HIGHLIGHT -> {
+					addHighlight(selection)
+					if (web.supportsTextDecorations == false) useNativeForTextTools()
+				}
+				PublisherHtmlView.TEXT_REMOVE_HIGHLIGHT -> selectedHighlight(selection)?.let { removeHighlight(it.pageId) }
+			}
+		}
+	}
+
+	/** Intercept only text-tool taps; ordinary taps retain the reader's tap-grid behaviour. */
+	fun onHtmlContentTap(rawX: Float, rawY: Float, onMiss: () -> Unit): Boolean {
+		val web = publisherHtmlView ?: return false
+		val origin = IntArray(2)
+		web.getLocationOnScreen(origin)
+		val x = rawX - origin[0]
+		val y = rawY - origin[1]
+		if (x < 0 || y < 0 || x >= web.width || y >= web.height) return false
+		if (web.hasTextSelection) return true
+		val speak = isTtsPickMode
+		val pick = viewModel.isHighlightPicking.value
+		val nearby = chapters.getOrNull(web.chapter)?.id
+		val adjacent = chapters.getOrNull(web.chapter + 1)?.id
+		if (!speak && !pick && highlights.none { it.chapterId == nearby || it.chapterId == adjacent }) return false
+		web.pointAt(x, y) { point ->
+			if (publisherHtmlView !== web) return@pointAt
+			if (point == null) {
+				if (!speak && !pick) onMiss()
+				return@pointAt
+			}
+			viewLifecycleOwner.lifecycleScope.launch {
+				val map = withContext(Dispatchers.IO) {
+					ensureHtmlTextLength(point.chapter)
+					htmlTextMaps.get(point.chapter)
+				}
+				if (publisherHtmlView !== web) return@launch
+				val offset = map?.nativeOffset(point.anchor)
+				if (offset == null || map == null) {
+					if (!speak && !pick) onMiss()
+					return@launch
+				}
+				when {
+					speak && isTtsPickMode -> startTtsAt(point.chapter, offset)
+					pick && viewModel.isHighlightPicking.value -> highlightSentence(point.chapter, offset, map.sourceText)
+					!speak && !pick -> {
+						val selected = SelectedText(point.chapter, offset, offset + 1, "")
+						val marker = selectedHighlight(selected)
+						if (marker != null) showRemoveHighlight(marker.pageId) else onMiss()
+					}
+				}
+			}
+		}
+		return true
+	}
+
+	private fun anchorJson(anchor: PublisherTextAnchor) =
+		JSONObject().put("anchor", anchor.index).put("quote", anchor.quote)
+
+	private fun rangeJson(map: PublisherNativeTextMap, start: Int, end: Int, text: String): JSONObject? {
+		val (first, last) = map.rangeAt(start, end) ?: return null
+		return JSONObject().put("start", anchorJson(first)).put("end", anchorJson(last)).put("text", text)
+	}
+
+	/** Only mapped chapters near the reading window are decorated; no book-wide fetching. */
+	private fun syncHtmlDecorations(web: PublisherHtmlView) {
+		if (publisherHtmlView !== web || !web.hasStablePosition) return
+		val marks = LinkedHashMap<Int, JSONArray>()
+		for (index in (web.chapter - 1)..(web.chapter + 2)) {
+			val chapter = chapters.getOrNull(index) ?: continue
+			val map = htmlTextMaps.get(index) ?: continue
+			for (bookmark in highlights) {
+				if (bookmark.chapterId != chapter.id) continue
+				val highlight = bookmark.epubHighlight ?: continue
+				val range = rangeJson(map, highlight.start, highlight.end, highlight.text) ?: continue
+				marks.getOrPut(index) { JSONArray() }.put(range)
+			}
+		}
+		val position = tts.position.value
+		val spoken = position?.let {
+			val map = htmlTextMaps.get(it.chapter) ?: return@let null
+			if (it.start < 0 || it.end > map.length || it.start >= it.end) return@let null
+			rangeJson(map, it.start, it.end, map.sourceText.substring(it.start, it.end))?.let { range -> it.chapter to range }
+		}
+		web.setTextDecorations(marks, spoken)
+		if (position != null && spoken != null && position.chapter == web.chapter && !htmlNavigationPending &&
+			!web.hasTextSelection && (htmlFollowedPosition != position || htmlFollowedView !== web)) {
+			htmlFollowedPosition = position
+			htmlFollowedView = web
+			web.followSpoken()
+		}
 	}
 
 	private fun selectedHighlight(selection: SelectedText): Bookmark? {
@@ -1783,6 +1925,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				chapters.indices.filter { chapters[it].isTableOfContents }.toSet(),
 				animatePages = { isAnimationEnabled() }, remote = remote, downloaded = downloaded)
 			publisherHtmlView = web
+			web.onTextAction = { action, selection -> onHtmlTextAction(web, action, selection) }
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
 			updateHtmlStyle()
 			htmlNavigationPending = true
@@ -1813,17 +1956,22 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (!web.hasStablePosition) return
 		setChapterLoading(false)
 		htmlNavigationPending = false
+		syncHtmlDecorations(web)
 		if (htmlLoadingChapter != web.chapter) {
 			htmlProgressJob?.cancel()
 			val index = web.chapter
 			htmlLoadingChapter = index
 			htmlProgressJob = viewLifecycleOwner.lifecycleScope.launch {
 				withContext(Dispatchers.IO) { ensureHtmlTextLength(index) }
-				if (publisherHtmlView === web && web.chapter == index) notifyProgress()
+				if (publisherHtmlView === web && web.chapter == index) {
+					syncHtmlDecorations(web)
+					notifyProgress()
+				}
 				// Match the visual prefetch window; only cache text lengths, not decoded images.
 				for (neighbour in listOf(index + 1, index - 1, index + 2)) {
 					withContext(Dispatchers.IO) { ensureHtmlTextLength(neighbour) }
 				}
+				if (publisherHtmlView === web) syncHtmlDecorations(web)
 			}
 		}
 		// Publish page turns and chapter changes immediately; a delayed UI update
@@ -1838,6 +1986,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		htmlProgressJob?.cancel()
 		htmlProgressJob = null
 		htmlLoadingChapter = -1
+		htmlFollowedView = null
+		htmlFollowedPosition = null
 		htmlNavigationPending = false
 		htmlNavigationVersion = Long.MIN_VALUE
 		val web = publisherHtmlView
@@ -1895,6 +2045,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			append("html{background-color:$bg!important;color:$fg!important;color-scheme:" + (if (dark) "dark}" else "light}"))
 			append("body{background-color:$bg!important;color:$fg!important;}")
 			append("::selection{background:$highlight;color:$fg}")
+			val decorationColor = "#%06X%02X".format(highlightColor and 0xFFFFFF, Color.alpha(highlightColor))
+			append("::highlight(dropsauce-bookmark){background-color:$decorationColor;}::highlight(dropsauce-spoken){background-color:$decorationColor;}")
 			append(PUBLISHER_HIDE_COMMENT_FOOTER_CSS)
 			// Publisher dimensions must never make artwork wider or taller than the reading viewport.
 			append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:calc(100vh - 32px)!important;height:auto!important;object-fit:contain!important;box-sizing:border-box!important;}")

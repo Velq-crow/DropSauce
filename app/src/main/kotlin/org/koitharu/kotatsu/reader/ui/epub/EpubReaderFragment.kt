@@ -164,6 +164,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private var nativeTextToolsRequested = false
 	private var htmlFollowedPosition: ReaderTts.Position? = null
 	private var htmlFollowedView: PublisherHtmlView? = null
+	private var htmlDecorationsDirty = true
 	private val htmlTextMaps = android.util.LruCache<Int, PublisherNativeTextMap>(7)
 	private var htmlNavigationVersion = Long.MIN_VALUE
 	private var htmlNavigationPending = false
@@ -341,6 +342,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		(ttsHighlightHost?.text as? Spannable)?.removeSpan(ttsHighlightSpan)
 		ttsHighlightHost = null
 		htmlFollowedPosition = null
+		htmlDecorationsDirty = true
 		publisherHtmlView?.let { web ->
 			if (nativeTextToolsRequested) return@let
 			syncHtmlDecorations(web)
@@ -581,6 +583,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		highlightsJob = viewLifecycleOwner.lifecycleScope.launch {
 			bookmarksRepository.observeBookmarks(manga).collect { bookmarks ->
 				highlights = bookmarks.filter { it.epubHighlight != null }
+				htmlDecorationsDirty = true
 				publisherHtmlView?.let(::syncHtmlDecorations)
 				verticalView?.adapter?.notifyDataSetChanged()
 				pagerView?.adapter?.notifyDataSetChanged()
@@ -1518,6 +1521,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			rangeJson(map, it.start, it.end, map.sourceText.substring(it.start, it.end))?.let { range -> it.chapter to range }
 		}
 		web.setTextDecorations(marks, spoken)
+		htmlDecorationsDirty = position != null && spoken == null && htmlTextMaps.get(position.chapter) == null
 		if (position != null && spoken != null && position.chapter == web.chapter && !htmlNavigationPending &&
 			!web.hasTextSelection && (htmlFollowedPosition != position || htmlFollowedView !== web)) {
 			htmlFollowedPosition = position
@@ -1956,7 +1960,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (!web.hasStablePosition) return
 		setChapterLoading(false)
 		htmlNavigationPending = false
-		syncHtmlDecorations(web)
+		if (htmlDecorationsDirty || htmlLoadingChapter != web.chapter) syncHtmlDecorations(web)
 		if (htmlLoadingChapter != web.chapter) {
 			htmlProgressJob?.cancel()
 			val index = web.chapter
@@ -1988,6 +1992,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		htmlLoadingChapter = -1
 		htmlFollowedView = null
 		htmlFollowedPosition = null
+		htmlDecorationsDirty = true
 		htmlNavigationPending = false
 		htmlNavigationVersion = Long.MIN_VALUE
 		val web = publisherHtmlView
@@ -2108,17 +2113,27 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	 */
 	private suspend fun searchBook(query: String): List<Pair<Locator, BookSearch.Result>> {
 		if (chapters.isEmpty()) return emptyList()
-		val isRemote = (chapterContent as? HybridContentSource)?.hasRemote == true
+		val source = chapterContent
+		val isRemote = (source as? HybridContentSource)?.hasRemote == true
+		val html = publisherHtmlView != null || wantsHtml()
 		val untitled = getString(R.string.epub_untitled_chapter)
 		return withContext(Dispatchers.IO) {
-			if (!isRemote) ensureChaptersLoaded(chapters.indices)
 			buildList {
 				for ((index, chapter) in chapters.withIndex()) {
 					if (size >= BookSearch.MAX_RESULTS) break
+					if (html && chapter.isTableOfContents) continue
+					// Search the same text/offsets as HTML5 history. For remote novels
+					// search cached chapters and downloaded archives only, never fetch
+					// every online chapter. Local text extraction does not decode images.
+					val text: CharSequence = chapter.content ?: htmlTextMaps.get(index)?.sourceText
+						?: if (!isRemote || chapter.url.toUri().isZipUri()) {
+							runCatching { source?.loadHtml(chapter.url)?.let { parseChapter(chapter, it, loadImages = false) } }.getOrNull()
+								?: continue
+						} else continue
 					val offsets = ArrayList<Int>()
 					var searchFrom = 0
 					while (offsets.size < MAX_HITS_PER_CHAPTER) {
-						val match = chapter.text.indexOf(query, startIndex = searchFrom, ignoreCase = true)
+						val match = text.indexOf(query, startIndex = searchFrom, ignoreCase = true)
 						if (match < 0) break
 						offsets.add(match)
 						searchFrom = (match + query.length).coerceAtLeast(match + 1)
@@ -2128,7 +2143,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 						if (size >= BookSearch.MAX_RESULTS) break
 						val result = BookSearch.Result(
 							title = if (offsets.size > 1) "$title (${hitIndex + 1}/${offsets.size})" else title,
-							snippet = BookSearch.snippet(chapter.text, match, query.length),
+							snippet = BookSearch.snippet(text, match, query.length),
 						)
 						add(Locator(index, match) to result)
 					}

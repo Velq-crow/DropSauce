@@ -225,7 +225,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			settings.observeChanges().collect { key ->
 				val bookId = viewModel.getMangaOrNull()?.id ?: return@collect
 				if (key == null || key == AppSettings.KEY_EPUB_BOOK_CHAPTER_TITLE + bookId ||
-					key == AppSettings.KEY_EPUB_BOOK_SCENE_BREAK + bookId) updateHtmlStyle()
+					key == AppSettings.KEY_EPUB_BOOK_SCENE_BREAK + bookId) {
+					if (publisherHtmlView != null) updateHtmlStyle()
+					else if (chapters.isNotEmpty()) refreshReader(currentLocator())
+				}
 			}
 		}
 		settings.observeAsFlow(AppSettings.KEY_EPUB_HIDE_CHAPTER_COMMENTS) { isEpubHideChapterCommentsEnabled }
@@ -938,7 +941,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			"${settings.epubCustomFontRevision}:" +
 			"$effectiveLineHeight:$effectiveParagraphSpacing:$effectiveHorizontalPadding:$effectiveVerticalPadding:" +
 			"$effectiveTextAlign:${settings.epubReadingMode}:${settings.isEpubRtl}:${settings.isEpubPublisherStyleEnabled}:" +
-			"${settings.isEpubBionicReadingEnabled}"
+			"${settings.isEpubBionicReadingEnabled}:${nativeChapterTitlesEnabled}:${nativeSceneBreaksEnabled}"
 		container.setBackgroundColor(backgroundColor)
 		if (pages.isNotEmpty() && paginationKey == key && pageRange?.contains(locator.chapter) == true) {
 			renderPagedReady(container, locator, pageInChapter)
@@ -1065,7 +1068,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val height = (viewHeight - verticalTop - verticalBottom - bottomSafety).coerceAtLeast(1)
 		val result = ArrayList<NativePage>()
 		range.forEach { chapterIndex ->
-			val chapterText = styledChapterText(chapterIndex)
+			val chapterText = styledChapterText(chapterIndex, width)
 			val layout = StaticLayout.Builder.obtain(chapterText, 0, chapterText.length, paint, width)
 				.setAlignment(textAlignment)
 				.setTextDirection(if (isRtlPagedMode) TextDirectionHeuristics.RTL else TextDirectionHeuristics.FIRSTSTRONG_LTR)
@@ -1107,7 +1110,17 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		installHighlightTapHandler(this)
 	}
 
-	private fun styledChapterText(chapterIndex: Int): Spanned {
+	private val nativeChapterTitlesEnabled get() =
+		viewModel.getMangaOrNull()?.id?.let(settings::isEpubChapterTitleEnabled) == true
+	private val nativeSceneBreaksEnabled get() =
+		viewModel.getMangaOrNull()?.id?.let(settings::isEpubSceneBreakEnabled) == true
+
+	private fun nativeContentWidth(): Int {
+		val padding = (effectiveHorizontalPadding * resources.displayMetrics.density).toInt()
+		return ((viewBinding?.readerContainer?.width ?: resources.displayMetrics.widthPixels) - 2 * padding).coerceAtLeast(1)
+	}
+
+	private fun styledChapterText(chapterIndex: Int, contentWidth: Int = nativeContentWidth()): Spanned {
 		val chapter = chapters[chapterIndex]
 		val text = SpannableString(chapter.text)
 		text.getSpans(0, text.length, ForegroundColorSpan::class.java).forEach(text::removeSpan)
@@ -1120,6 +1133,23 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 		applyParagraphSpacing(text)
 		if (settings.isEpubBionicReadingEnabled) applyBionicReading(text)
+		if (nativeSceneBreaksEnabled) {
+			for (range in NativeReadingEnhancements.sceneBreaks(text)) {
+				val end = range.last + 1
+				text.setSpan(NativeSceneMarkerSpan(), range.first, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+				text.setSpan(NativeSceneLineSpan(resources.displayMetrics.density), range.first, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+			}
+		}
+		if (nativeChapterTitlesEnabled && text.isNotEmpty()) {
+			NativeReadingEnhancements.missingTitle(chapter.title, text, chapter.isTableOfContents)?.let { title ->
+				val titlePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+					textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics) * effectiveFontSize / 100f
+					typeface = readerTypeface
+					color = foregroundColor
+				}
+				text.setSpan(NativeChapterHeadingSpan(title, titlePaint, contentWidth), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+			}
+		}
 		highlights.forEach { bookmark ->
 			if (bookmark.chapterId != chapter.id) return@forEach
 			val highlight = bookmark.epubHighlight ?: return@forEach

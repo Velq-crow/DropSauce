@@ -453,44 +453,12 @@ internal class PublisherHtmlView(
 		pageAnchors = emptyList()
 		val script = """
 			(function(){
-				const ns='http://www.w3.org/1999/xhtml';
-				let s=document.getElementById('__dropsauce_style');
-				if(!s){s=document.createElementNS(ns,'style');s.id='__dropsauce_style';
-					(document.head||document.documentElement).appendChild(s);}
-				s.textContent=$styleText;
-				const body=document.body;
-				if(!body)return;
-				${PUBLISHER_COMMENT_FOOTER_SCRIPT}(body);
-				${PUBLISHER_READING_ENHANCEMENTS_SCRIPT}(body,$titleText);
-				const existing=body.querySelectorAll('b[data-dropsauce-bionic]');
-				if(!$bionic){
-					existing.forEach(e=>e.replaceWith(document.createTextNode(e.textContent)));
-					if(existing.length)body.normalize();
-				}else if(existing.length===0){
-					const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);
-					const nodes=[];
-					while(walker.nextNode()){
-						const n=walker.currentNode,p=n.parentElement;
-						if(p && !p.closest('svg,math,script,style,pre,code,ruby,rt,textarea,button,[data-dropsauce-chapter-heading],[data-dropsauce-scene-break]'))nodes.push(n);
-					}
-					for(const n of nodes){
-						const re=/[A-Za-z]+/g,t=n.nodeValue,f=document.createDocumentFragment();
-						let m,last=0,changed=false;
-						while((m=re.exec(t))){
-							const w=m[0],bounds=[0,4,12,17,24,29,35,42,48],i=bounds.findIndex(v=>w.length<=v);
-							const k=Math.max(0,Math.min(w.length,w.length-(i<0?bounds.length:i)));
-							if(!k)continue;
-							f.append(document.createTextNode(t.slice(last,m.index)));
-							const b=document.createElementNS(ns,'b');b.setAttribute('data-dropsauce-bionic','');
-							b.textContent=w.slice(0,k);f.append(b,document.createTextNode(w.slice(k)));
-							last=m.index+w.length;changed=true;
-						}
-						if(changed){f.append(document.createTextNode(t.slice(last)));n.replaceWith(f);}
-					}
-				}
+				if(!document.body)return;
+				const modified=${PUBLISHER_PREPARE_DOCUMENT_SCRIPT}(document,$titleText,$styleText,$bionic);
 				const count=$pageEndScript($paged);
-				const p=$PUBLISHER_TEXT_POSITION_SCRIPT;
+				const p=window.__dsTextPosition||($PUBLISHER_TEXT_POSITION_SCRIPT);
 				window.__dsTextPosition=p;
+				if(modified)p.invalidate(document);
 				const result={};
 				const saved=$savedJson;
 				if(saved&&!saved.exact&&saved.anchor>=0){

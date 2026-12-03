@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="epub_html_reader" translatable="false">Publisher HTML (experimental)</string>
+    <string name="epub_html_reader" translatable="false">HTML5 renderer (experimental)</string>
     <string name="epub_html_local_only" translatable="false">Open a fully downloaded EPUB first.</string>
     <string name="epub_html_previous" translatable="false">Previous</string>
     <string name="epub_html_next" translatable="false">Next</string>
     <string name="epub_html_chapters" translatable="false">Chapters</string>
+    <string name="epub_html_renderer_summary" translatable="false">Render local EPUB artwork and CSS in the standard reader. Native mode remains available for exact highlights and text-to-speech.</string>
 </resources>

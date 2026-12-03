@@ -568,6 +568,19 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
 						SettingsGroup {
 							item { pos ->
 								SwitchSettingsItem(
+									title = stringResource(R.string.epub_html_reader),
+									subtitle = stringResource(R.string.epub_html_renderer_summary),
+									checked = htmlRendererEnabled,
+									onCheckedChange = {
+										htmlRendererEnabled = it
+										settings.isEpubHtmlRendererEnabled = it
+									},
+									icon = R.drawable.ic_book_page,
+									shape = pos.shape,
+								)
+							}
+							item { pos ->
+								SwitchSettingsItem(
 									title = stringResource(R.string.epub_publisher_style),
 									checked = publisherStyleEnabled,
 									onCheckedChange = {

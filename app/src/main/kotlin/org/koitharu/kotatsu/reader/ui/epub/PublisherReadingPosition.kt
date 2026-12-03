@@ -83,8 +83,40 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const b=rectAt(d.createRange(),item,k-item.start);
    return b.height?{x:b.left,y:b.top}:null;
  }
+ function invalidateGeometry(d){const idx=cache.get(d);if(idx)idx.vertical=null;}
+ // Hit testing in an iframe can be clipped by the outer viewport. Use text
+ // range geometry instead, in the iframe's own document coordinate system.
+ function captureVertical(d,y,h){
+   const idx=index(d),range=d.createRange(),scroll=d.defaultView.scrollY||0;
+   const wanted=y+scroll;
+   if(!idx.vertical){
+     idx.vertical=[];
+     for(const item of idx.list){
+       range.selectNodeContents(item.node);
+       const b=range.getBoundingClientRect();
+       if(b.width>0&&b.height>0)idx.vertical.push({item,bottom:b.bottom+scroll});
+     }
+     idx.vertical.sort((a,b)=>a.bottom-b.bottom);
+   }
+   const rows=idx.vertical;
+   let lo=0,hi=rows.length;
+   while(lo<hi){const m=(lo+hi)>>>1;if(rows[m].bottom<=wanted)lo=m+1;else hi=m;}
+   for(let j=lo;j<rows.length;j++){
+     const item=rows[j].item;
+     let a=0,b=item.offsets.length;
+     while(a<b){const m=(a+b)>>>1;if(rectAt(range,item,m).bottom+scroll<=wanted)a=m+1;else b=m;}
+     if(a>=item.offsets.length)continue;
+     const rect=rectAt(range,item,a);
+     if(!rect.height||rect.bottom<=y)continue;
+     if(rect.top>=y+h)break;
+     return anchor(idx,item.start+a,rect.top-y);
+   }
+   return {anchor:-1,inset:0,quote:''};
+ }
  function capture(d,x,y,w,h,paged){
-   if(!d.body||!d.caretRangeFromPoint)return {anchor:-1,inset:0,quote:''};
+   if(!d.body)return {anchor:-1,inset:0,quote:''};
+   if(!paged)return captureVertical(d,y,h);
+   if(!d.caretRangeFromPoint)return {anchor:-1,inset:0,quote:''};
    const idx=index(d),limit=Math.min(h,180),range=d.createRange();
    for(let dy=2;dy<limit;dy+=6){
      for(const dx of [Math.min(24,w/3),w*.12,w*.25,w*.5,w*.8]){
@@ -131,6 +163,6 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    }
    return out;
  }
- return {capture,locate,pages,invalidate};
+ return {capture,locate,pages,invalidate,invalidateGeometry};
 })()
 """

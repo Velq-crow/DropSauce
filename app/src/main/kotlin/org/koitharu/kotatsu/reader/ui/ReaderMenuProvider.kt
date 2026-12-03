@@ -9,8 +9,6 @@ import org.koitharu.kotatsu.R
 class ReaderMenuProvider(
 	private val onOpenMenu: () -> Unit,
 	private val onSearchBook: () -> Unit,
-	private val onOpenPublisherHtml: () -> Unit,
-	private val isEpub: () -> Boolean,
 	private val onShowUpscalePreview: () -> Unit,
 	private val isSearchable: () -> Boolean,
 	private val isUpscaleActive: () -> Boolean,
@@ -24,17 +22,11 @@ class ReaderMenuProvider(
 
 	override fun onPrepareMenu(menu: Menu) {
 		menu.findItem(R.id.action_epub_search)?.isVisible = isSearchable()
-		menu.findItem(R.id.action_epub_publisher_html)?.isVisible = isEpub()
 		menu.findItem(R.id.action_upscale_preview)?.isVisible = isUpscaleActive()
 	}
 
 	override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
 		return when (menuItem.itemId) {
-			R.id.action_epub_publisher_html -> {
-				onOpenPublisherHtml()
-				true
-			}
-
 			R.id.action_epub_search -> {
 				onSearchBook()
 				true

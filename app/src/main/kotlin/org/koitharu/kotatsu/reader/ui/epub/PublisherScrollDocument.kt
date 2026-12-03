@@ -16,7 +16,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  let updating=false;
  const textPosition=${PUBLISHER_TEXT_POSITION_SCRIPT};
  let starting=true, initialBufferPending=false, bufferScheduled=false;
- body.style.visibility='hidden';
+ // The native loading cover hides the first layout without suppressing WebView drawing.
  function updateTail(){
    const last=body.lastElementChild;
    const temporaryTail=(starting||initialBufferPending)&&last&&Number(last.dataset.chapter)<urls.length-1;
@@ -98,8 +98,9 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
        if(above)scrollY(before+h-old);
      }
      if(target&&target.index===Number(f.dataset.chapter)){
-       const t=target;target=null;
-       seek(t.index,t.fraction,t.position);
+       // Measure may run before the compositor accepts the new scroll range.
+       // Keep the target until a subsequent snapshot verifies the position.
+       attemptSeek();
      }
      extendAhead();
    }catch(e){}
@@ -176,41 +177,72 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    }
    updating=false;
  }
+ function desiredCoordinate(f,t){
+   const i=t.index,h=Math.max(1,f.offsetHeight-(i===urls.length-1?window.innerHeight:0));
+   let coordinate=Math.max(0,h*t.fraction),matched=false;
+   const saved=t.position;
+   if(saved){
+     if(saved.exact&&Number.isFinite(saved.coordinate)){coordinate=saved.coordinate;matched=true;}
+     else if(saved.anchor>=0){
+       try{
+         const point=textPosition.locate(f.contentDocument,saved.anchor,saved.quote||'');
+         if(point&&Number.isFinite(point.y)){coordinate=point.y-(saved.inset||0);matched=true;}
+       }catch(e){}
+     }
+   }
+   // A not-yet-laid-out range must not collapse a nonzero fallback to the start.
+   if(!Number.isFinite(coordinate)||(coordinate<=0&&!matched&&t.fraction>0))coordinate=h*t.fraction;
+   return Math.max(0,Math.min(i===urls.length-1?h:Math.max(0,h-2),coordinate));
+ }
+ function attemptSeek(){
+   const t=target;
+   if(!t)return false;
+   const f=frames.get(t.index);
+   if(!f?._ready)return false;
+   // Flush layout after the iframe height changes; a later snapshot checks
+   // the actual scroll, rather than assuming the immediate command succeeded.
+   const coordinate=desiredCoordinate(f,t),wanted=top(f)+coordinate;
+   t.coordinate=coordinate;
+   t.wanted=wanted;
+   t.height=f.offsetHeight;
+   const root=doc.scrollingElement||doc.documentElement;
+   const max=Math.max(0,root.scrollHeight-window.innerHeight);
+   if(wanted>max+2)return false;
+   if(Math.abs(window.scrollY-wanted)>2){
+     root.scrollTop=wanted;
+     scrollY(wanted);
+     return false;
+   }
+   // Only a verified position may release the initial loading cover.
+   target=null;
+   if(starting){starting=false;initialBufferPending=true;}
+   else if(!initialBufferPending)windowFor(t.index);
+   return true;
+ }
  function seek(i,fraction,saved=null){
    if(i<0||i>=urls.length)return;
-   // For a distant jump discard the old window instead of scrolling through a book-sized DOM.
    if(!frames.has(i)){
      for(const n of Array.from(frames.keys()))remove(n);
      if(starting)create(i);else windowFor(i);
    }
-   const f=frames.get(i);
    active=i;
-   if(!f)return;
-   if(!f._ready){target={index:i,fraction:fraction,position:saved};return;}
-   target=null;
-   const h=Math.max(1,f.offsetHeight-(i===urls.length-1?window.innerHeight:0));
-   let coordinate=Math.min(h-1,Math.max(0,h*fraction));
-   if(saved){
-     if(saved.exact&&Number.isFinite(saved.coordinate))coordinate=saved.coordinate;
-     else if(saved.anchor>=0){
-       try{const point=textPosition.locate(f.contentDocument,saved.anchor,saved.quote||'');if(point)coordinate=point.y-(saved.inset||0);}catch(e){}
-     }
-   }
-   scrollY(top(f)+Math.max(0,Math.min(i===urls.length-1?h:Math.max(0,h-2),coordinate)));
-   if(starting){
-     starting=false;initialBufferPending=true;body.style.visibility='visible';
-   }else if(!initialBufferPending)windowFor(i);
+   if(!frames.has(i))return;
+   target={index:i,fraction:fraction,position:saved};
+   attemptSeek();
  }
  function style(s,background,bold){
    if(css===s&&bg===background&&bionic===bold)return;
-   const p=position(!starting&&!target);
+   const restoring=!!target||starting;
+   const p=position(!restoring);
    css=s;bg=background;bionic=bold;
    body.style.background=bg;doc.documentElement.style.background=bg;
    frames.forEach(f=>{f.style.background=bg;apply(f);measure(f);});
-   if(p.ready&&!target&&!starting)seek(p.chapter,p.fraction,{anchor:p.anchor,inset:p.inset,quote:p.quote});
+   if(!restoring&&p.ready&&!target&&!starting)seek(p.chapter,p.fraction,{anchor:p.anchor,inset:p.inset,quote:p.quote});
  }
  function snapshot(withAnchor=false){
-   if(target||starting)return {chapter:target?target.index:active,fraction:target?target.fraction:0,ready:false};
+   if(target)attemptSeek();
+   if(target||starting)return {chapter:target?target.index:active,fraction:target?target.fraction:0,ready:false,
+     wanted:target?.wanted,coordinate:target?.coordinate,viewportWidth:window.innerWidth,chapterHeight:target?.height};
    const p=position();
    if(initialBufferPending&&p.ready&&p.chapter===active){
      if(!bufferScheduled){

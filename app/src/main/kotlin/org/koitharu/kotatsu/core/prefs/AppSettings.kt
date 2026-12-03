@@ -414,6 +414,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_EPUB_PAGED_TAP_GESTURES, false)
 		set(value) = prefs.edit { putBoolean(KEY_EPUB_PAGED_TAP_GESTURES, value) }
 
+	var isEpubHtmlRendererEnabled: Boolean
+		get() = prefs.getBoolean(KEY_EPUB_HTML_RENDERER, false)
+		set(value) = prefs.edit { putBoolean(KEY_EPUB_HTML_RENDERER, value) }
+
 	var isEpubPublisherStyleEnabled: Boolean
 		get() = prefs.getBoolean(KEY_EPUB_PUBLISHER_STYLE, false)
 		set(value) = prefs.edit { putBoolean(KEY_EPUB_PUBLISHER_STYLE, value) }
@@ -1473,6 +1477,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_EPUB_TTS_VOICE = "epub_tts_voice_index"
 		const val KEY_EPUB_TTS_SLOT_VOICES = "epub_tts_slot_voices_"
 		const val KEY_EPUB_TTS_PITCH = "epub_tts_pitch"
+		const val KEY_EPUB_HTML_RENDERER = "epub_html_renderer"
 		const val KEY_EPUB_PUBLISHER_STYLE = "epub_publisher_style"
 		const val KEY_EPUB_BIONIC_READING = "epub_bionic_reading"
 		const val KEY_EPUB_CHAPTER_DIVIDER = "epub_chapter_divider"

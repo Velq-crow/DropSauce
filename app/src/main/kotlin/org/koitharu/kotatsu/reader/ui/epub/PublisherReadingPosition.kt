@@ -69,8 +69,8 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    }
    return -1;
  }
- function rectAt(d,item,i){
-   const r=d.createRange(),k=item.offsets[i];
+ function rectAt(r,item,i){
+   const k=item.offsets[i];
    r.setStart(item.node,k);r.setEnd(item.node,k+1);
    return r.getBoundingClientRect();
  }
@@ -80,23 +80,23 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    let lo=0,hi=idx.list.length;
    while(lo<hi){const m=(lo+hi)>>>1;if(idx.list[m].start+idx.list[m].offsets.length<=k)lo=m+1;else hi=m;}
    const item=idx.list[lo];if(!item)return null;
-   const b=rectAt(d,item,k-item.start);
+   const b=rectAt(d.createRange(),item,k-item.start);
    return b.height?{x:b.left,y:b.top}:null;
  }
  function capture(d,x,y,w,h,paged){
    if(!d.body||!d.caretRangeFromPoint)return {anchor:-1,inset:0,quote:''};
-   const idx=index(d),limit=Math.min(h,180);
+   const idx=index(d),limit=Math.min(h,180),range=d.createRange();
    for(let dy=2;dy<limit;dy+=6){
      for(const dx of [Math.min(24,w/3),w*.12,w*.25,w*.5,w*.8]){
        const r=d.caretRangeFromPoint(x+dx,y+dy),item=r&&idx.byNode.get(r.startContainer);
        if(!item)continue;
        const k=Math.min(lowerBound(item.offsets,r.startOffset),item.offsets.length-1);
-       const b=rectAt(d,item,k);
+       const b=rectAt(range,item,k);
        if(!b.height||b.bottom<y-2||b.top>y+limit||b.right<x||b.left>x+w)continue;
        // Pin the start of the visible line, not a random word near the probe.
        let first=k;
        while(first>0){
-         const prev=rectAt(d,item,first-1);
+         const prev=rectAt(range,item,first-1);
          if(Math.abs(prev.top-b.top)>2||prev.right<x)break;
          first--;
        }
@@ -108,21 +108,24 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
  function pages(d,width,count){
    const idx=index(d),out=Array.from({length:count},()=>null);
    if(!width||!count)return out;
-   const scroll=d.defaultView.scrollX;
+   const scroll=d.defaultView.scrollX,range=d.createRange();
+   let remaining=count;
    const column=b=>Math.max(0,Math.min(count-1,Math.floor((b.left+scroll+1)/width)));
    for(const item of idx.list){
-     const range=d.createRange();range.selectNodeContents(item.node);
+     range.selectNodeContents(item.node);
      const columns=new Set();
-     for(const b of range.getClientRects())if(b.width>0&&b.height>0)columns.add(column(b));
+     for(const b of range.getClientRects())if(b.width>0&&b.height>0&&out[column(b)]===null)columns.add(column(b));
      for(const p of columns){
-       if(out[p]!==null)continue;
        // The text node can wrap across several columns; binary-search the
        // first meaningful character of the requested column.
        let lo=0,hi=item.offsets.length;
-       while(lo<hi){const m=(lo+hi)>>>1;if(column(rectAt(d,item,m))<p)lo=m+1;else hi=m;}
+       while(lo<hi){const m=(lo+hi)>>>1;if(column(rectAt(range,item,m))<p)lo=m+1;else hi=m;}
        if(lo<item.offsets.length){
-         const b=rectAt(d,item,lo);
-         if(b.height&&column(b)===p)out[p]=anchor(idx,item.start+lo);
+         const b=rectAt(range,item,lo);
+         if(b.height&&column(b)===p){
+           out[p]=anchor(idx,item.start+lo);
+           if(--remaining===0)return out;
+         }
        }
      }
    }

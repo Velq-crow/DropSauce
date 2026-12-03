@@ -375,6 +375,7 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
 	@Composable
 	private fun EpubConfigContent(bottomPadding: Dp) {
 		val customFontName = remember(customFontUiRevision) { settings.epubCustomFontName }
+		var hideChapterComments by remember { mutableStateOf(settings.isEpubHideChapterCommentsEnabled) }
 		var htmlRendererEnabled by remember { mutableStateOf(settings.isEpubHtmlRendererEnabled) }
 		var publisherStyleEnabled by remember { mutableStateOf(settings.isEpubPublisherStyleEnabled) }
 		var bionicReadingEnabled by remember { mutableStateOf(settings.isEpubBionicReadingEnabled) }
@@ -577,6 +578,20 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
 									},
 									icon = R.drawable.ic_book_page,
 									shape = pos.shape,
+								)
+							}
+							item { pos ->
+								SwitchSettingsItem(
+									title = stringResource(R.string.epub_hide_chapter_comments),
+									subtitle = stringResource(R.string.epub_hide_chapter_comments_summary),
+									checked = hideChapterComments,
+									onCheckedChange = {
+										hideChapterComments = it
+										settings.isEpubHideChapterCommentsEnabled = it
+									},
+									icon = R.drawable.ic_book_page,
+									shape = pos.shape,
+									enabled = htmlRendererEnabled,
 								)
 							}
 							item { pos ->

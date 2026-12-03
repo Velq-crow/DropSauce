@@ -86,7 +86,7 @@ internal class PublisherHtmlView(
 		urls.getOrNull(visibleChapter)?.let(epubResources::remoteChapterEntry)?.let { remote?.failed(it) } == true
 	var scrollRestoreFailed = false
 		private set
-	val hasStablePosition: Boolean get() = ready && !disposed && visibleChapter in urls.indices && !chapterLoadFailed
+	val hasStablePosition: Boolean get() = ready && !disposed && !sliderJumpPending && visibleChapter in urls.indices && !chapterLoadFailed
 	private var ready = false
 	private var documentReady = false
 	private var disposed = false
@@ -988,6 +988,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun seek(position: Double, animate: Boolean = false) {
+		if (continuous && (!ready || scrollSeekPending)) return
 		selectionMode?.finish()
 		restorePosition = null
 		pending = position.coerceIn(0.0, 1.0)
@@ -1011,7 +1012,6 @@ internal class PublisherHtmlView(
 		sliderJumpPending = true
 		evaluateJavascript("window.dsReader?.sliderTarget($index,$position)") { raw ->
 			if (disposed || layout != revision || ticket != scrollSeekGeneration || !continuous) return@evaluateJavascript
-			sliderJumpPending = false
 			val result = runCatching { JSONObject(raw) }.getOrNull()
 			val y = result?.optDouble("y", Double.NaN) ?: Double.NaN
 			val viewport = result?.optDouble("viewportWidth", 0.0) ?: 0.0
@@ -1025,7 +1025,15 @@ internal class PublisherHtmlView(
 				// fling untouched; no replacement fling or restoration retries.
 				scrollTo(0, target)
 				breadcrumb("HtmlReader") { "slider jump chapter=$chapter fraction=$position before=$before target=$target actual=$scrollY" }
+				if (AppLogger.isRecording) {
+					for (delay in listOf(80L, 200L, 400L)) postDelayed({
+						if (!disposed && layout == revision && ticket == scrollSeekGeneration) {
+							breadcrumb("HtmlReader") { "slider continuation delayMs=$delay target=$target actual=$scrollY" }
+						}
+					}, delay)
+				}
 			}
+			sliderJumpPending = false
 			queueSnapshot()
 		}
 	}

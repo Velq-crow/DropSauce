@@ -526,7 +526,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val first = manager?.findFirstVisibleItemPosition()?.takeIf { it >= 0 }
 		val childTop = first?.let(manager::findViewByPosition)?.top
 		scrollTopClipPx = height
-		htmlWarmPool?.clear()
+		htmlWarmPool?.resize(height)
 		publisherHtmlView?.let { web ->
 			(web.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
 				params.topMargin = height
@@ -2084,7 +2084,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun updateHtmlStyle(debounce: Boolean = false) {
 		val web = publisherHtmlView ?: return
-		htmlWarmPool?.clear()
 		viewBinding?.readerContainer?.isVerticalReadingMode = !isPagedMode
 		val bg = "#%06X".format(backgroundColor and 0xFFFFFF)
 		val fg = "#%06X".format(foregroundColor and 0xFFFFFF)
@@ -2172,7 +2171,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 		viewBinding?.root?.setBackgroundColor(backgroundColor)
 		viewBinding?.readerContainer?.setBackgroundColor(backgroundColor)
-		web.configure(css, backgroundColor, isPagedMode, isRtlPagedMode, settings.isEpubBionicReadingEnabled, debounce = debounce)
+		val bold = settings.isEpubBionicReadingEnabled
+		if (!web.matchesConfiguration(css, backgroundColor, isPagedMode, isRtlPagedMode, bold)) htmlWarmPool?.clear()
+		web.configure(css, backgroundColor, isPagedMode, isRtlPagedMode, bold, debounce = debounce)
 	}
 
 	fun showBookSearch() {

@@ -57,7 +57,6 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.withClip
 import androidx.core.graphics.withTranslation
 import androidx.core.net.toUri
-import androidx.core.text.HtmlCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnNextLayout
 import androidx.core.view.isVisible
@@ -560,17 +559,21 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun parseChapter(chapter: NativeChapter, raw: String): Spanned {
 		val document = Jsoup.parse(raw)
+		val boxCount = NativeHtmlBoxes.mark(document) { href ->
+			// Only read stylesheets embedded in the EPUB; never fetch arbitrary remote CSS here.
+			(chapterContent?.imageData(chapter.url, href) as? ByteArray)
+				?.takeIf { it.size <= NativeHtmlBoxes.MAX_CSS_LENGTH }
+				?.toString(Charsets.UTF_8)
+		}
 		document.select("script,style,noscript").remove()
 		document.select("svg").forEach { svg ->
 			val image = svg.selectFirst("image") ?: return@forEach
 			val source = image.attr("href").ifBlank { image.attr("xlink:href") }
 			if (source.isNotBlank()) svg.replaceWith(image.clone().tagName("img").attr("src", source))
 		}
-		val parsed = HtmlCompat.fromHtml(
-			document.body().html(),
-			HtmlCompat.FROM_HTML_MODE_LEGACY,
-			Html.ImageGetter { source -> loadEpubImage(chapter, source) },
-			null,
+		val imageGetter = Html.ImageGetter { source -> loadEpubImage(chapter, source) }
+		val parsed = NativeHtmlBoxes.convert(
+			document.body().html(), boxCount, imageGetter, resources.displayMetrics.density,
 		).trimmed().withPlainSpaces()
 		return SpannedString(parsed).takeIf { it.isNotEmpty() } ?: EMPTY_CHAPTER_TEXT
 	}

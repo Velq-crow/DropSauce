@@ -289,7 +289,7 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const lines=selectionLines(d,lock);
    let row=null,best=Infinity;
    for(const candidate of lines){
-     const distance=Math.abs(candidate.y-y);
+     const distance=Math.max(0,Math.abs(candidate.y-y)-candidate.height/2);
      if(distance<best){row=candidate;best=distance;}
    }
    if(!row)return null;
@@ -603,13 +603,29 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
  function beginManaged(d,id,x,y,page,top,height){
    const w=d.defaultView;
    if(!w.CSS?.highlights||typeof w.Highlight!=='function')return null;
-   const hit=d.caretRangeFromPoint?.(x,y);
-   if(!hit||hit.startContainer.nodeType!==3)return null;
-   const idx=index(d),item=idx.byNode.get(hit.startContainer);
-   if(!item)return null;
-   const node=hit.startContainer,offset=Math.min(node.length-1,hit.startOffset);
-   const rect=caretRect(d,node,offset);
-   if(!rect||x<rect.left-12||x>rect.right+12||y<rect.top-6||y>rect.bottom+6)return null;
+   const bounds=managedBounds(d,page);
+   if(!bounds)return null;
+   const idx=index(d),hit=d.caretRangeFromPoint?.(x,y);
+   // A browser caret is an insertion point. Check both neighbouring glyphs,
+   // including at a wrapped line end, before deciding which word was pressed.
+   function touchedGlyph(node,caret){
+     if(!idx.byNode.has(node))return -1;
+     for(const k of [caret,caret-1]){
+       if(k<0||k>=node.length||ignored.test(node.nodeValue[k])||bounds.comparePoint(node,k)!==0)continue;
+       const r=caretRect(d,node,k);
+       if(r&&r.width>0&&x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom)return k;
+     }
+     return -1;
+   }
+   let node=hit?.startContainer,offset=touchedGlyph(node,hit?.startOffset);
+   if(offset<0){
+     // Chromium can return an element or an adjacent inline run in an iframe.
+     const visible=visibleManagedBounds(d,{page,bounds},top,height);
+     const nearby=visible&&nearestCaret(d,x,y,{bounds:visible});
+     if(!nearby)return null;
+     node=nearby[0];offset=touchedGlyph(node,nearby[1]);
+     if(offset<0)return null;
+   }
    // Include adjoining inline text runs (e.g. bionic bold prefixes).
    // Segment around the hit within the nearest block without scanning the
    // whole chapter or treating separate paragraphs as one word.
@@ -648,8 +664,6 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
      while(a>0&&!/\s/.test(combined[a-1]))a--;
      while(b<combined.length&&!/\s/.test(combined[b]))b++;
    }
-   const bounds=managedBounds(d,page);
-   if(!bounds)return null;
    function at(n,end){
      for(const run of runs){
        if(n<run.length||(end&&n===run.length))return [run,n];

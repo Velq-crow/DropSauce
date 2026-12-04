@@ -249,6 +249,38 @@ class ReaderBrowserTests(unittest.TestCase):
         self.assertLess(result["start"]["x"], result["end"]["x"])
         self.assertGreater(result["fragments"], 0)
 
+    def test_word_end_and_paragraph_gap(self):
+        result = self.evaluate("""() => {
+            const lines=document.querySelectorAll('p');
+            lines[3].style.marginBottom='30px';
+            const glyph=(node,k)=>{
+                const r=document.createRange();
+                r.setStart(node,k);r.setEnd(node,k+1);
+                return r.getBoundingClientRect();
+            };
+            const end=glyph(lines[3].firstChild,13); // last letter of "unique"
+            const x=end.right-end.width/4,y=(end.top+end.bottom)/2;
+            const next=glyph(lines[4].firstChild,0);
+            const gapY=next.top-5;
+            return [0,-1].map(page=>{
+                if(page<0){
+                    document.body.style.columnCount='auto';
+                    document.body.style.height='auto';
+                }
+                const begin=(cx,cy)=>p.beginManaged(document,22,cx,cy,page,0,280);
+                const margin=begin(1,y),gap=begin(x,gapY);
+                const word=begin(x,y);
+                const drag=p.dragManaged(document,22,2,350,gapY,0,280);
+                p.managedClear(document,22);
+                return [margin,gap,word?.text,drag?.text];
+            });
+        }""")
+        for margin, gap, word, dragged in result:
+            self.assertIsNone(margin)
+            self.assertIsNone(gap)
+            self.assertEqual(word, "unique")
+            self.assertEqual(dragged, "unique phrase here.\nLine 04 unique phrase here.")
+
     def test_managed_drag_margin_stays_on_target_line(self):
         result = self.evaluate("""() => {
             const a=document.querySelectorAll('p'),node=a[5].firstChild;
@@ -263,7 +295,7 @@ class ReaderBrowserTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(result["initial"], result["actual"])
         self.assertTrue(result["text"].startswith("Line 04"))
-        self.assertIn("\\n", result["text"])
+        self.assertIn("\n", result["text"])
         self.assertNotIn("Line 00", result["text"])
 
     def test_managed_crossing_keeps_stationary_endpoint(self):

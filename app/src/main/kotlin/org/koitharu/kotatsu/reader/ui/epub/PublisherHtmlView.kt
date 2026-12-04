@@ -932,7 +932,8 @@ internal class PublisherHtmlView(
 				"all" -> "allManaged(document,$id)"
 				else -> "managedState(document,$id)"
 			}
-			"(function(){const value=window.__dsTextPosition?.$method;return value?Object.assign(value,{chapter:$visibleChapter,viewportWidth:innerWidth,scrollMin:0,scrollMax:${if (paged) "0" else "Math.max(0,document.documentElement.scrollHeight-innerHeight)"}}}):null;})()"
+			val scrollMax = if (paged) "0" else "Math.max(0,document.documentElement.scrollHeight-innerHeight)"
+			"(function(){const value=window.__dsTextPosition?.$method;return value?Object.assign(value,{chapter:$visibleChapter,viewportWidth:innerWidth,scrollMin:0,scrollMax:$scrollMax}):null;})()"
 		}
 		queryText(call,callback)
 	}

@@ -423,7 +423,7 @@ internal class PublisherHtmlView(
 	private var chapterTransitionGeneration = 0
 	private val defaultOverscrollMode = overScrollMode
 	private var selectionMode: ActionMode? = null
-	private val managedSelection by lazy { PublisherManagedSelection(this) }
+	private var managedSelection: PublisherManagedSelection? = null
 	private var selectionPage: Int? = null
 	private var sliderJumpPending = false
 	private var bookmarkDecorations = JSONObject()
@@ -436,7 +436,7 @@ internal class PublisherHtmlView(
 	var availableTextActions: ((PublisherHtmlTextSelection) -> Set<Int>)? = null
 	private var selectionActions: Set<Int>? = null
 	private var selectionQuery = 0
-	val hasTextSelection get() = selectionMode != null || managedSelection.active
+	val hasTextSelection get() = selectionMode != null || managedSelection?.active == true
 	var supportsTextDecorations: Boolean? = null
 		private set
 
@@ -514,7 +514,7 @@ internal class PublisherHtmlView(
 
 	// Preserve Chromium's floating toolbar, native handles, copy and share.
 	override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
-		if (nativeZoom != null || managedSelection.active) return null
+		if (nativeZoom != null || managedSelection?.active == true) return null
 		if (type != ActionMode.TYPE_FLOATING) return super.startActionMode(callback, type)
 		return super.startActionMode(object : ActionMode.Callback2() {
 			override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
@@ -577,10 +577,11 @@ internal class PublisherHtmlView(
 		val type = hitTestResult?.type
 		if (type == WebView.HitTestResult.IMAGE_TYPE || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
 			type == WebView.HitTestResult.SRC_ANCHOR_TYPE || type == WebView.HitTestResult.EDIT_TEXT_TYPE) return false
-		return managedSelection.begin(rawX, rawY)
+		val controller = managedSelection ?: PublisherManagedSelection(this).also { managedSelection = it }
+		return controller.begin(rawX, rawY)
 	}
-	fun dispatchManagedSelectionTouch(event: MotionEvent): Boolean = managedSelection.onTouch(event)
-	fun dismissManagedSelection(): Boolean = managedSelection.clear()
+	fun dispatchManagedSelectionTouch(event: MotionEvent): Boolean = managedSelection?.onTouch(event) == true
+	fun dismissManagedSelection(): Boolean = managedSelection?.clear() == true
 
 	fun prepareManagedSelection() {
 		selectionMode?.finish()
@@ -633,7 +634,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun scrollManagedSelectionBy(delta: Int, lower: Int, upper: Int): Boolean {
-		if (paged || !ready || disposed || !managedSelection.active || delta == 0) return false
+		if (paged || !ready || disposed || managedSelection?.active != true || delta == 0) return false
 		val before = scrollY
 		// Never jump backward to a boundary when the selected short chapter
 		// is already visible alongside another chapter.
@@ -874,7 +875,7 @@ internal class PublisherHtmlView(
 	private fun openVisible(index: Int, position: Double, animateBoundary: Boolean = false, saved: PublisherReadingPosition? = null) {
 		if (disposed || index !in urls.indices) return
 		if (leaveNativeZoom { openVisible(index, position, animateBoundary, saved) }) return
-		managedSelection.clear()
+		managedSelection?.clear()
 		styleRequest?.let { removeCallbacks(it); it.run() }
 		selectionMode?.finish()
 		speechRequest = null
@@ -946,7 +947,7 @@ internal class PublisherHtmlView(
 		if (debounce && documentReady && ready && paged == paginated && rtl == rightToLeft && bionic == boldPrefixes) {
 			if (styleRequestCount == 0) styleRequestedAt = now()
 			if (!previewActive) {
-				managedSelection.clear()
+				managedSelection?.clear()
 				selectionMode?.finish()
 				stopScrollMomentum("formatting preview")
 				previewAnchor = precisePosition()
@@ -1033,7 +1034,7 @@ internal class PublisherHtmlView(
 		scrollBackground = background
 		val changed = wasPreview || css != style || paged != paginated || rtl != rightToLeft || bionic != boldPrefixes
 		if (changed) {
-			managedSelection.clear()
+			managedSelection?.clear()
 			selectionMode?.finish()
 			sliderJumpPending = false
 			cancelChapterTransition()
@@ -1342,7 +1343,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun applyStyle(position: Double) {
-		managedSelection.clear()
+		managedSelection?.clear()
 		paintedDecorations = null
 		cancelPageAnimation()
 		ready = false
@@ -1619,7 +1620,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun seek(position: Double, animate: Boolean = false) {
-		managedSelection.clear()
+		managedSelection?.clear()
 		if (leaveNativeZoom { seek(position, animate) }) return
 		if (previewActive || continuous && (!ready || scrollSeekPending)) return
 		selectionMode?.finish()
@@ -1672,7 +1673,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun step(delta: Int) {
-		managedSelection.clear()
+		managedSelection?.clear()
 		if (leaveNativeZoom { step(delta) }) return
 		if (!ready || delta == 0 || chapterTransition != null) return
 		if (continuous) { stopScrollMomentum("step"); scrollBy(0, (height * 0.9 * delta).roundToInt()); return }
@@ -1714,7 +1715,7 @@ internal class PublisherHtmlView(
 
 	override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
 		super.onScrollChanged(l, t, oldl, oldt)
-		if (managedSelection.active && !paged) managedSelection.viewportChanged()
+		if (!paged) managedSelection?.viewportChanged()
 		if (previewActive || nativeZoom != null) return
 		if (paged && selectionPage != null) {
 			pinSelectionPage()
@@ -1756,7 +1757,7 @@ internal class PublisherHtmlView(
 		// previous page coordinate for an exact position in the new layout.
 		val exact = precisePosition()?.copy(layout = "")
 		val standbyBoundary = if (position >= .5) 1.0 else 0.0
-		if (w != oldw || h != oldh) managedSelection.clear()
+		if (w != oldw || h != oldh) managedSelection?.clear()
 		super.onSizeChanged(w, h, oldw, oldh)
 		if (leaveNativeZoom { if (documentReady && !disposed) { restorePosition = exact; applyStyle(position) } }) return
 		if (!paged || !documentReady || disposed || w <= 0 || h <= 0 || (w == oldw && h == oldh)) return
@@ -1778,7 +1779,7 @@ internal class PublisherHtmlView(
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {
 		if (nativeZoom != null) return true
-		if (managedSelection.active) {
+		if (managedSelection?.active == true) {
 			// Deliver cancellation of the initiating Chromium touch stream.
 			if (event.actionMasked == MotionEvent.ACTION_CANCEL) super.onTouchEvent(event)
 			return true
@@ -1911,7 +1912,8 @@ internal class PublisherHtmlView(
 	}
 
 	fun dispose(clearRemote: Boolean = true) {
-		managedSelection.clear()
+		managedSelection?.clear()
+		managedSelection = null
 		stopScrollMomentum("dispose")
 		zoomCheck?.let(::removeCallbacks)
 		zoomCheck = null

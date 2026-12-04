@@ -2083,6 +2083,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun destroyHtmlView() {
+		deferredZoomTopClearance = null
 		htmlWarmPool?.clear()
 		htmlWarmPool = null
 		viewBinding?.readerContainer?.onReaderInteraction = null

@@ -186,12 +186,12 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    clampPageSelection(d);
    const sel=d.defaultView.getSelection();
    if(!sel||sel.isCollapsed||!sel.rangeCount)return null;
-   return rangeValue(d,sel.getRangeAt(0));
+   return rangeValue(d,sel.getRangeAt(0),sel.toString().trim());
  }
- function rangeValue(d,r){
+ function rangeValue(d,r,selectedText=null){
    const idx=index(d);
    if(!idx.text.length||!r||r.collapsed)return null;
-   const text=r.toString().trim();
+   const text=selectedText??r.toString().trim();
    if(!text||text.length>32768)return null;
    // Binary-search the indexed text instead of walking the selected DOM subtree.
    let lo=0,hi=idx.text.length;
@@ -518,8 +518,43 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    if(!c)return null;
    const r=caretRect(d,c.node,c.offset);
    if(!r)return null;
+   // A mixed-direction inline run can disagree with the paragraph's
+   // direction. A collapsed range exposes the actual insertion edge.
+   const caret=d.createRange();
+   const raw=c.node.nodeValue;
+   const high=/[\uD800-\uDBFF]/.test(raw[c.offset])&&/[\uDC00-\uDFFF]/.test(raw[c.offset+1]||'');
+   const offset=Math.min(c.node.length,c.offset+(end?(high?2:1):0));
+   caret.setStart(c.node,offset);caret.collapse(true);
+   const line=caret.getBoundingClientRect();
    const rtl=d.defaultView.getComputedStyle(c.node.parentElement).direction==='rtl';
-   return {x:(end!==rtl)?r.right:r.left,top:r.top,bottom:r.bottom,rtl};
+   const edge=(end!==rtl)?r.right:r.left;
+   const x=line.height>0&&Math.abs(line.top-r.top)<Math.max(2,r.height*.4)&&line.left>=r.left-2&&line.left<=r.right+2?line.left:edge;
+   return {x,top:r.top,bottom:r.bottom,rtl:(end?x<=(r.left+r.right)/2:x>(r.left+r.right)/2)};
+ }
+ // Range.toString concatenates some adjacent block nodes without a separator.
+ // Preserve block boundaries for copy/share while retaining the exact selected
+ // characters used by the persistent native offset verification.
+ function managedText(d,r,value){
+   const idx=index(d),a=value.start.anchor,b=value.end.anchor;
+   let lo=0,hi=idx.list.length;
+   while(lo<hi){const m=(lo+hi)>>>1,item=idx.list[m];if(item.start+item.offsets.length<=a)lo=m+1;else hi=m;}
+   let text='',previous=null;
+   for(let i=lo;i<idx.list.length;i++){
+     const item=idx.list[i];
+     if(item.start>b)break;
+     const first=Math.max(0,a-item.start),last=Math.min(item.offsets.length-1,b-item.start);
+     if(first>last)continue;
+     const node=item.node,block=node.parentElement.closest('p,div,section,article,li,blockquote,h1,h2,h3,h4,h5,h6,pre,td,th');
+     if(text&&block!==previous&&!/\s$/.test(text))text+='\n';
+     const start=node===r.startContainer?r.startOffset:(first===0?0:item.offsets[first]);
+     const stop=node===r.endContainer?r.endOffset:(last===item.offsets.length-1?node.length:item.offsets[last]+1);
+     text+=node.nodeValue.slice(start,stop);
+     previous=block;
+   }
+   // Only use formatted extraction if it has precisely the same meaningful
+   // characters (e.g. do not lose visible content from ignored node types).
+   const normalized=t=>Array.from(t).filter(ch=>!ignored.test(ch)).join('');
+   return normalized(text)===normalized(value.text)?text.trim():value.text;
  }
  function managedState(d,id){
    const state=managed.get(d);
@@ -529,7 +564,16 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const idx=index(d),a=handleGeometry(d,idx,value.start.anchor,false),b=handleGeometry(d,idx,value.end.anchor,true);
    if(!a||!b)return null;
    const rect=state.range.getBoundingClientRect();
-   return {...value,handles:{start:a,end:b},bounds:{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom}};
+   const fragments=[];
+   // Only nearby line fragments are needed to keep handles off selected text.
+   for(const f of state.range.getClientRects()){
+     if(f.width<=0||f.height<=0)continue;
+     if((f.bottom>=a.top-40&&f.top<=a.bottom+40)||(f.bottom>=b.top-40&&f.top<=b.bottom+40)){
+       fragments.push({left:f.left,top:f.top,right:f.right,bottom:f.bottom});
+       if(fragments.length>=80)break;
+     }
+   }
+   return {...value,text:managedText(d,state.range,value),handles:{start:a,end:b},fragments,bounds:{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom}};
  }
  function setManagedRange(d,state,a,b){
    const ak=boundaryIndex(d,a),bk=boundaryIndex(d,b);

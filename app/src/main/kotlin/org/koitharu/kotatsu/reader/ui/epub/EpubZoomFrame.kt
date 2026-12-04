@@ -25,6 +25,8 @@ class EpubZoomFrame @JvmOverloads constructor(
 	private var translationYValue = 0f
 	private var isPanning = false
 	private var htmlDoubleTap = false
+	private var htmlDownX = 0f
+	private var htmlDownY = 0f
 	private var htmlMultiTouch = false
 	private var animator: ValueAnimator? = null
 	internal var onReaderInteraction: (() -> Unit)? = null
@@ -49,16 +51,32 @@ class EpubZoomFrame @JvmOverloads constructor(
 			if (event.actionMasked == MotionEvent.ACTION_DOWN) {
 				htmlDoubleTap = false
 				htmlMultiTouch = false
+				htmlDownX = event.x
+				htmlDownY = event.y
 			}
 			if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
 				htmlMultiTouch = true
+				htmlDoubleTap = false
 				val cancel = MotionEvent.obtain(event)
 				cancel.action = MotionEvent.ACTION_CANCEL
 				gestureDetector.onTouchEvent(cancel)
 				cancel.recycle()
 			}
+			if (event.actionMasked == MotionEvent.ACTION_MOVE &&
+				maxOf(abs(event.x-htmlDownX),abs(event.y-htmlDownY)) > android.view.ViewConfiguration.get(context).scaledTouchSlop) {
+				htmlDoubleTap = false
+			}
 			if (!htmlMultiTouch) gestureDetector.onTouchEvent(event)
-			val handled = super.dispatchTouchEvent(event)
+			// Wait until the second tap is released. A second finger joining
+			// before then is a pinch, not a double tap intercepted by the parent.
+			val handled = if (event.actionMasked == MotionEvent.ACTION_UP && htmlDoubleTap && !htmlMultiTouch) {
+				val cancel = MotionEvent.obtain(event)
+				cancel.action = MotionEvent.ACTION_CANCEL
+				super.dispatchTouchEvent(cancel)
+				cancel.recycle()
+				html.adjustBrowserZoom(1f,toggle = true)
+				true
+			} else super.dispatchTouchEvent(event)
 			if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
 				htmlDoubleTap = false
 				htmlMultiTouch = false
@@ -86,7 +104,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 	override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
 		val html = activeChild() as? PublisherHtmlView
 		if (html?.hasTextSelection == true) return false
-		if (html?.usesBrowserZoom == true) return htmlDoubleTap
+		if (html?.usesBrowserZoom == true) return false
 		return scaleDetector.isInProgress ||
 			event.pointerCount > 1 ||
 			isPanning
@@ -111,7 +129,10 @@ class EpubZoomFrame @JvmOverloads constructor(
 		animateScaleTo(zoomScale * ZOOM_OUT_FACTOR, width / 2f, height / 2f)
 	}
 
-	internal fun resetReaderZoom() = resetZoom()
+	internal fun resetReaderZoom() {
+		(activeChild() as? PublisherHtmlView)?.resetBrowserZoom()
+		resetZoom()
+	}
 	internal fun refreshReaderTransform() = applyTransform()
 
 	private fun cancelZoomAnimation() {
@@ -155,7 +176,6 @@ class EpubZoomFrame @JvmOverloads constructor(
 	private fun applyTransform() {
 		val child = activeChild() ?: return
 		val native = (child as? PublisherHtmlView)?.usesBrowserZoom == true
-		if (native && zoomScale == MIN_SCALE) (child as PublisherHtmlView).resetBrowserZoom()
 		child.pivotX = 0f
 		child.pivotY = 0f
 		child.scaleX = if (native) 1f else zoomScale
@@ -210,8 +230,8 @@ class EpubZoomFrame @JvmOverloads constructor(
 		override fun onDoubleTap(e: MotionEvent): Boolean {
 			val html = activeChild() as? PublisherHtmlView
 			if (html?.usesBrowserZoom == true) {
-				htmlDoubleTap = html.adjustBrowserZoom(1f,toggle = true)
-				return htmlDoubleTap
+				htmlDoubleTap = true
+				return true
 			}
 			val target = if (zoomScale > MIN_SCALE) MIN_SCALE else DOUBLE_TAP_SCALE
 			animateScaleTo(target, e.x, e.y)

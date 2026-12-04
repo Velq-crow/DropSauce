@@ -537,7 +537,15 @@ internal class PublisherHtmlView(
 		speechQuery++
 		if (paged && ready) scrollTo(pageOffset(pageIndex), 0)
 	}
+	private val publisherTextZoom = settings.textZoom
+
+	fun useReaderTextSize(enabled: Boolean) {
+		val zoom = if (enabled) 100 else publisherTextZoom
+		if (settings.textZoom != zoom) settings.textZoom = zoom
+	}
+
 	fun prepareLike(source: PublisherHtmlView) {
+		settings.textZoom = source.settings.textZoom
 		configure(source.css, source.scrollBackground, source.paged, source.rtl, source.bionic)
 	}
 	fun matchesConfiguration(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean): Boolean =

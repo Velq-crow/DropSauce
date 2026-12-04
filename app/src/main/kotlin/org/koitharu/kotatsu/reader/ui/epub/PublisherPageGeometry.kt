@@ -26,6 +26,7 @@ internal object PublisherPageGeometry {
 internal const val PUBLISHER_PAGE_END_SCRIPT = """
 (function(paged,nativeWidth,nativeHeight){
  const root=document.documentElement;
+ root.style.setProperty('--dropsauce-native-pixel',(1/window.devicePixelRatio)+'px');
  document.getElementById('__dropsauce_page_end')?.remove();
  let viewport=document.querySelector('meta[name="viewport" i]');
  if(!paged){

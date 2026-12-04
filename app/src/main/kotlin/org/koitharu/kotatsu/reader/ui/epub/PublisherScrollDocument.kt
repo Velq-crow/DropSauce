@@ -96,6 +96,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    try{
      const d=f.contentDocument,b=d.body;
      if(!b)return;
+     d.documentElement.style.setProperty('--dropsauce-native-pixel',(1/window.devicePixelRatio)+'px');
      const structure=titles[Number(f.dataset.chapter)]+':'+bionic,changed=f._structure!==structure;
      if(changed){
        ${PUBLISHER_COMMENT_FOOTER_SCRIPT}(b);

@@ -514,7 +514,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			?: (PAGED_TOP_BAR_FALLBACK_DP * density).toInt()
 		if (clearance != pagedTopBarClearancePx) {
 			pagedTopBarClearancePx = clearance
-			if (isPagedMode && pagerView != null) scheduleReflow()
+			if (isPagedMode && publisherHtmlView != null) updateHtmlStyle()
+			else if (isPagedMode && pagerView != null) scheduleReflow()
 		}
 	}
 
@@ -541,6 +542,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				web.layoutParams = params
 			}
 		}
+		if (isPagedMode && publisherHtmlView != null) updateHtmlStyle()
 		recycler?.setPadding(0, height, 0, 0)
 		if (first != null && childTop != null) {
 			manager.scrollToPositionWithOffset(first, childTop - height)
@@ -2122,9 +2124,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			R.style.ThemeOverlay_Kotatsu_EpubSelectableText)).highlightColor
 		val selectionCss = "#%06X%02X".format(selection and 0xFFFFFF, Color.alpha(selection))
 		val dark = ColorUtils.calculateLuminance(backgroundColor) < .5
-		val margin = settings.epubHorizontalPadding.coerceIn(0, 64)
-		val vertical = (settings.epubVerticalPadding.coerceIn(0, 112) / 2)
+		val metrics = resources.displayMetrics
+		// Reader dimensions are Android physical pixels. Chromium's device density
+		// can differ from this activity's overridden UI density.
+		fun cssLength(px: Number) = "calc(${px} * var(--dropsauce-native-pixel))"
+		val marginPx = (effectiveHorizontalPadding * metrics.density).toInt()
+		val margin = cssLength(marginPx)
 		val publisher = settings.isEpubPublisherStyleEnabled
+		web.useReaderTextSize(!publisher)
 		val bookId = viewModel.getMangaOrNull()?.id
 		val showChapterTitles = bookId?.let(settings::isEpubChapterTitleEnabled) == true
 		val family = settings.epubFontFamily.substringBefore(',').trim().trim('\'', '"')
@@ -2140,17 +2147,15 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				"\"$family\", $fallback"
 			} else "sans-serif"
 		}
-		// TextView multiplies the font's natural baseline spacing, not its em size.
-		// Match that ratio in CSS, keeping WebView's system text scaling intact.
-		val fontSize = 16f * effectiveFontSize / 100f
-		val lineHeight = if (!publisher) {
-			val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
-				textSize = fontSize * resources.displayMetrics.density
-				typeface = readerTypeface
-			}
-			paint.fontSpacing / paint.textSize * effectiveLineHeight / 100f
-		} else 1f
-		val paragraphSpacing = effectiveParagraphSpacing
+		val fontPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f * effectiveFontSize / 100f, metrics)
+		val fontSize = cssLength(fontPx)
+		val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+			textSize = fontPx
+			typeface = readerTypeface
+		}
+		val linePx = paint.fontSpacing * effectiveLineHeight / 100f
+		val lineHeight = cssLength(linePx)
+		val paragraphGap = cssLength((linePx + (effectiveParagraphSpacing * metrics.density).toInt()).coerceAtLeast(0f))
 		val align = when (effectiveTextAlign) {
 			"justify", "center", "right", "left", "start", "end" -> effectiveTextAlign
 			else -> "start"
@@ -2171,27 +2176,28 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}
 			if (!publisher) {
 				append("@font-face{font-family:DropSauceCustom;src:url('/" + PublisherHtmlResources.CUSTOM_FONT_PATH + "?v=" + settings.epubCustomFontRevision + "')}")
-				append("body{font-family:$font!important;font-size:${fontSize}px!important;line-height:$lineHeight!important;}")
+				append("body{font-family:$font!important;font-size:$fontSize!important;line-height:$lineHeight!important;}")
 				// Like native reader's removal of size/typeface spans, normalise text
 				// without flattening the book's images, SVG, tables or structure.
-				append("body :is(p,div,span,li,blockquote,td,th,h1,h2,h3,h4,h5,h6,font,pre,code){font-family:$font!important;font-size:${fontSize}px!important;line-height:$lineHeight!important;}")
+				append("body :is(p,div,span,li,blockquote,td,th,h1,h2,h3,h4,h5,h6,font,pre,code){font-family:$font!important;font-size:$fontSize!important;line-height:$lineHeight!important;}")
 				// FROM_HTML_MODE_LEGACY separates paragraphs by a blank text line.
-				append("body p{margin-block-start:0!important;margin-block-end:max(0px,calc(${lineHeight}em + ${paragraphSpacing}px))!important;text-align:$align!important;text-indent:0!important;}")
+				append("body p{margin-block-start:0!important;margin-block-end:$paragraphGap!important;text-align:$align!important;text-indent:0!important;}")
 				append("body > p:last-child{margin-block-end:0!important;}")
 			}
 			if (isPagedMode) {
-				// Use a compact, symmetric margin scale in HTML pagination. The WebView
-				// already excludes the persistent info bar, so don't reserve it again.
-				val pageVertical = (vertical / 3).coerceIn(0, 18)
+				// The info bar already sits outside the WebView. Reserve the rest
+				// of the native top inset and its last-line pagination allowance.
+				val top = cssLength((verticalTopPaddingPx - scrollTopClipPx).coerceAtLeast(0))
+				val bottom = cssLength(verticalBottomPaddingPx + ceil(linePx).toInt())
 				append("html{overflow-x:auto!important;overflow-y:hidden!important;direction:ltr!important;margin:0!important;padding:0!important;overscroll-behavior:none!important;scroll-behavior:auto!important;touch-action:pan-x pan-y pinch-zoom!important;}")
-				append("body{display:block!important;box-sizing:border-box!important;direction:ltr!important;margin:0!important;padding:" + pageVertical + "px " + margin + "px!important;height:var(--dropsauce-page-height,100vh)!important;min-height:0!important;max-height:none!important;width:var(--dropsauce-page-width,100vw)!important;min-width:0!important;max-width:none!important;column-count:1!important;column-width:auto!important;column-gap:" + (margin * 2) + "px!important;column-fill:auto!important;overflow:visible!important;overscroll-behavior:none!important;touch-action:pan-x pan-y pinch-zoom!important;}")
+				append("body{display:block!important;box-sizing:border-box!important;direction:ltr!important;margin:0!important;padding:$top $margin $bottom!important;height:var(--dropsauce-page-height,100vh)!important;min-height:0!important;max-height:none!important;width:var(--dropsauce-page-width,100vw)!important;min-width:0!important;max-width:none!important;column-count:1!important;column-width:auto!important;column-gap:${cssLength(marginPx * 2)}!important;column-fill:auto!important;overflow:visible!important;overscroll-behavior:none!important;touch-action:pan-x pan-y pinch-zoom!important;}")
 				append("body p{orphans:2;widows:2;}")
 				if (!publisher) append("body :is(p,div,section,article){break-inside:auto!important;orphans:1!important;widows:1!important;}")
-				append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(var(--dropsauce-page-width,100vw) - 8px))!important;max-height:calc(var(--dropsauce-page-height,100vh) - " + (pageVertical * 2 + 8) + "px)!important;break-inside:avoid;}")
+				append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(var(--dropsauce-page-width,100vw) - 8px))!important;max-height:calc(var(--dropsauce-page-height,100vh) - $top - $bottom - 8px)!important;break-inside:avoid;}")
 				append("body :is(table,figure){max-width:100%!important;break-inside:avoid;}")
 			} else if (!publisher) {
 				// The native scrolling chapter TextView uses 20dp top / 36dp bottom.
-				append("body{box-sizing:border-box!important;margin:0!important;padding:20px ${margin}px 36px!important;}")
+				append("body{box-sizing:border-box!important;margin:0!important;padding:${cssLength((20 * metrics.density).toInt())} $margin ${cssLength((36 * metrics.density).toInt())}!important;}")
 			}
 			if (isRtlPagedMode) append("body :is(p,li,blockquote,h1,h2,h3,h4,h5,h6){direction:rtl;}")
 			if (!isPagedMode && settings.isEpubChapterDividerEnabled) append("body{border-bottom:1px solid $fg;}")

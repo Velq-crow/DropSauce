@@ -52,6 +52,28 @@ class ReaderBrowserTests(unittest.TestCase):
     def evaluate(self, code):
         return self.page.evaluate(code)
 
+    def test_native_pixel_dimensions_at_different_webview_densities(self):
+        geometry = script("PublisherPageGeometry.kt", "PUBLISHER_PAGE_END_SCRIPT")
+        for density in (2, 3):
+            with self.subTest(density=density):
+                page = self.browser.new_page(viewport={"width": 360, "height": 700},
+                                             device_scale_factor=density)
+                try:
+                    page.set_content("<style>body{margin:0;padding-left:calc(45 * var(--dropsauce-native-pixel));"
+                                     "font-size:calc(36 * var(--dropsauce-native-pixel));"
+                                     "line-height:calc(67 * var(--dropsauce-native-pixel))}</style><p>Text</p>")
+                    page.evaluate("window.paginate=" + geometry)
+                    for paged in (True, False):
+                        measured = page.evaluate("""paged=>{
+                            window.paginate(paged,360*devicePixelRatio,700*devicePixelRatio);
+                            const s=getComputedStyle(document.body);
+                            return [s.paddingLeft,s.fontSize,s.lineHeight].map(v=>parseFloat(v)*devicePixelRatio);
+                        }""", paged)
+                        for value, expected in zip(measured, (45, 36, 67)):
+                            self.assertAlmostEqual(value, expected, places=2)
+                finally:
+                    page.close()
+
     def test_selection_inside_page_and_multiline(self):
         result = self.evaluate("""() => {
             const a=document.querySelectorAll('p'),s=getSelection();

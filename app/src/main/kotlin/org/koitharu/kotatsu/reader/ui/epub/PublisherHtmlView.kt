@@ -322,7 +322,7 @@ internal class PublisherHtmlView(
 		scrollFlingStarted = now()
 		scrollFlingDistance = 0L
 		scrollFling.fling(0, 0, 0, velocity, 0, 0, -Int.MAX_VALUE / 4, Int.MAX_VALUE / 4)
-		breadcrumb("HtmlReader") { "continuous fling start chapter=$chapter raw=$rawVelocity velocity=$velocity min=$flingMin max=$flingMax friction=${ViewConfiguration.getScrollFriction()} durationMs=${scrollFling.duration} projected=${scrollFling.finalY}" }
+		breadcrumb("HtmlReader") { "continuous fling start chapter=$chapter raw=$rawVelocity velocity=$velocity min=$flingMin max=$flingMax friction=${ViewConfiguration.getScrollFriction()} projected=${scrollFling.finalY}" }
 		postOnAnimation(scrollFlingFrame)
 	}
 

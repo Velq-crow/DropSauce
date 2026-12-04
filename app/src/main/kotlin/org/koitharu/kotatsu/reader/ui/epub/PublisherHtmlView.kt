@@ -104,6 +104,17 @@ internal class PublisherHtmlView(
 	private var previewGeneration = 0
 	private var styleRequestedAt = 0L
 	private var chapterOpenedAt = 0L
+	var warmStandby = false
+	var onPreparedBoundary: ((Int, Double, Boolean) -> Boolean)? = null
+	val canPrepareNeighbours get() = paged && hasStablePosition && !warmStandby && scaleX == 1f && scaleY == 1f
+	fun adjacentChapter(delta: Int): Int? = originalIndices.getOrNull(visibleChapter + delta)
+	fun prepareLike(source: PublisherHtmlView) {
+		configure(source.css, source.scrollBackground, source.paged, source.rtl, source.bionic)
+	}
+	fun preparedFor(source: PublisherHtmlView, chapter: Int, fraction: Double): Boolean =
+		warmStandby && hasStablePosition && this.chapter == chapter && paged && source.paged &&
+			layoutKey() == source.layoutKey() && pageIndex == PublisherPageGeometry.index(fraction, pageCount)
+
 	private val prefetchExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 	private var prefetchTask: java.util.concurrent.Future<*>? = null
 	private var prefetchRequest: Runnable? = null
@@ -488,6 +499,9 @@ internal class PublisherHtmlView(
 		speechQuery++
 		sliderJumpPending = false
 		val target = position.coerceIn(0.0, 1.0)
+		if (canPrepareNeighbours && abs(index - visibleChapter) == 1 &&
+			(target == 0.0 || target == 1.0) && (saved == null || saved.anchor < 0) &&
+			onPreparedBoundary?.invoke(originalIndices[index], target, animateBoundary) == true) return
 		chapterOpenedAt = now()
 		breadcrumb("HtmlReader") {
 			"open mode=$diagnosticMode chapter=${originalIndices.getOrNull(index)} visible=$index " +
@@ -664,7 +678,7 @@ internal class PublisherHtmlView(
 
 	/** One worker and a small byte budget; never block a foreground page turn. */
 	private fun schedulePagedPrefetch() {
-		if (!paged || remote == null || disposed || !ready || visibleChapter == lastPrefetchChapter) return
+		if (warmStandby || !paged || remote == null || disposed || !ready || visibleChapter == lastPrefetchChapter) return
 		prefetchRequest?.let(::removeCallbacks)
 		val index = visibleChapter
 		val task = Runnable {
@@ -1464,7 +1478,7 @@ internal class PublisherHtmlView(
 		return super.onTouchEvent(event)
 	}
 
-	fun dispose() {
+	fun dispose(clearRemote: Boolean = true) {
 		styleRequest?.let(::removeCallbacks)
 		styleRequest = null
 		previewActive = false
@@ -1475,7 +1489,8 @@ internal class PublisherHtmlView(
 		prefetchExecutor.shutdownNow()
 		velocityTracker?.recycle()
 		velocityTracker = null
-		remote?.clearPrepared()
+		if (clearRemote) remote?.clearPrepared()
+		onPreparedBoundary = null
 		selectionMode?.finish()
 		selectionMode = null
 		selectionPage = null

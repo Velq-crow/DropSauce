@@ -89,3 +89,21 @@ The original reader uses Android TextView's editor, opaque themed 14 dp circular
 Log markers: `managed selection start`, `managed selection drag` (queries/coalesced), and `continuous fling start` (raw, capped velocity, gain, projected distance) / `continuous fling stop` (actual duration/distance).
 
 Managed selection is used on normal-scale ordinary text with CSS Custom Highlight support. Link/image/editable-field context actions and unsupported/zoomed cases retain the prior native path where available. Selection is intentionally confined to one paginated page or continuous chapter; the existing 32,768-character selection limit remains. Desktop DOM tests are not a substitute for Android overlay, input and floating-toolbar tests. Exact scroll-speed parity requires a same-device comparison; no measured result is assumed.
+
+
+## Fifth checkpoint: native paged zoom and logical page geometry
+
+Capture the normal-scale compositor's page count, extent and offsets once per completed layout. Paged navigation and history use those logical values, never the magnified horizontal scroll range. During native zoom, the browser's visualViewport.scale determines the physical pan and scale correction. Returning to normal scale deliberately requests a factor below the viewport minimum and verifies two unit-scale samples (tolerance 0.0001) plus the restored native extent (within 3 px). Ordinary zoom targets tolerate small compositor rounding; a reset does not. Attempts are bounded. Recovery reloads at the saved page/text anchor and permits later native zoom attempts; if an initial zoom is rejected at verified normal scale, external scaling is allowed only for that gesture.
+
+| Test | Expected result |
+| --- | --- |
+| Reproduce the 176-page Tensura chapter, zoom at page 123 (zero-based) to 2.5x and back | Logical count 176 throughout; same page and exact anchor after reset. Check browser scale, logical and physical ranges. |
+| Repeat double-tap zoom and pinch 10 times; pan to every corner | No cumulative scale drift or changing page count. Native magnification remains available on later gestures. |
+| Interrupt zoom-out with pinch/zoom-in and vice versa | No obsolete animation resets the newer gesture. |
+| Navigate via chapter list, progress slider, or TTS while zoomed | Verify normal scale before applying deferred navigation; no history save using magnified coordinates. |
+| Rotate or change typography while zoomed | Recover the text anchor if the actual layout changes; no stale page count. |
+| Exercise recovery and reopen the book | Verify correct position after reload; no permanent native-zoom rejection following a single failure. |
+
+Diagnostics: `native zoom requested` (actual browser scale, requested factor, accepted, attempt, physical and baseline ranges), `native zoom reset`, `native zoom recovery`, `native zoom recovered`, `native zoom recovery retry`, `native zoom recovery failed`, and `zoom geometry` (logical page count/range and physical range).
+
+PublisherZoomGeometryTest covers the residual scale values from the pre-fix device log (1.010919 and 1.014518), frozen page geometry, device-pixel rounding, pan bounds and clamped reset requests. Continuous zoom remains unchanged. Android compilation and device validation are required before calling native zoom fixed.

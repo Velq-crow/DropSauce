@@ -25,7 +25,10 @@ class EpubZoomFrame @JvmOverloads constructor(
 	private var translationYValue = 0f
 	private var isPanning = false
 	private var animator: ValueAnimator? = null
-	private val zoomDiagnostic = Runnable { (getChildAt(0) as? PublisherHtmlView)?.diagnoseZoom(zoomScale, translationXValue, translationYValue) }
+	private val zoomDiagnostic = Runnable { (activeChild() as? PublisherHtmlView)?.diagnoseZoom(zoomScale, translationXValue, translationYValue) }
+
+	private fun activeChild(): android.view.View? = (0 until childCount).map { getChildAt(it) }
+		.firstOrNull { it !is PublisherHtmlView || !it.warmStandby }
 
 	var isVerticalReadingMode = true
 		set(value) {
@@ -55,7 +58,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 
 	override fun onViewAdded(child: android.view.View) {
 		super.onViewAdded(child)
-		applyTransform()
+		if (child !is PublisherHtmlView || !child.warmStandby) applyTransform()
 	}
 
 	fun zoomIn() {
@@ -99,7 +102,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 	}
 
 	private fun applyTransform() {
-		val child = getChildAt(0) ?: return
+		val child = activeChild() ?: return
 		child.pivotX = 0f
 		child.pivotY = 0f
 		child.scaleX = zoomScale

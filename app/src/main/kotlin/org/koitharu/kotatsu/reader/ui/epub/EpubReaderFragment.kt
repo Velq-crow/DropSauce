@@ -519,7 +519,16 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 	}
 
+	private var deferredZoomTopClearance: Int? = null
+
 	private fun updateScrollTopClearance(height: Int) {
+		// System bar animations must not resize the WebView halfway through
+		// a native pinch. Apply the most recent inset once scale one is restored.
+		if (publisherHtmlView?.isHtmlZoomActive == true) {
+			deferredZoomTopClearance = height
+			return
+		}
+		deferredZoomTopClearance = null
 		if (height == scrollTopClipPx) return
 		val recycler = verticalView
 		val manager = recycler?.layoutManager as? LinearLayoutManager
@@ -1515,6 +1524,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val x = rawX - origin[0]
 		val y = rawY - origin[1]
 		if (x < 0 || y < 0 || x >= web.width || y >= web.height) return false
+		if (web.isHtmlZoomActive) return true
 		if (web.dismissManagedSelection()) return true
 		if (web.hasTextSelection) return true
 		val speak = isTtsPickMode
@@ -2044,6 +2054,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			return
 		}
 		if (!web.hasStablePosition) return
+		deferredZoomTopClearance?.let(::updateScrollTopClearance)
 		htmlWarmPool?.schedule(web)
 		setChapterLoading(false)
 		htmlNavigationPending = false
@@ -2172,8 +2183,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				// Use a compact, symmetric margin scale in HTML pagination. The WebView
 				// already excludes the persistent info bar, so don't reserve it again.
 				val pageVertical = (vertical / 3).coerceIn(0, 18)
-				append("html{overflow-x:auto!important;overflow-y:hidden!important;direction:ltr!important;margin:0!important;padding:0!important;overscroll-behavior:none!important;scroll-behavior:auto!important;touch-action:none!important;}")
-				append("body{display:block!important;box-sizing:border-box!important;direction:ltr!important;margin:0!important;padding:" + pageVertical + "px " + margin + "px!important;height:var(--dropsauce-page-height,100vh)!important;min-height:0!important;max-height:none!important;width:var(--dropsauce-page-width,100vw)!important;min-width:0!important;max-width:none!important;column-count:1!important;column-width:auto!important;column-gap:" + (margin * 2) + "px!important;column-fill:auto!important;overflow:visible!important;overscroll-behavior:none!important;touch-action:none!important;}")
+				append("html{overflow-x:auto!important;overflow-y:hidden!important;direction:ltr!important;margin:0!important;padding:0!important;overscroll-behavior:none!important;scroll-behavior:auto!important;touch-action:pan-x pan-y pinch-zoom!important;}")
+				append("body{display:block!important;box-sizing:border-box!important;direction:ltr!important;margin:0!important;padding:" + pageVertical + "px " + margin + "px!important;height:var(--dropsauce-page-height,100vh)!important;min-height:0!important;max-height:none!important;width:var(--dropsauce-page-width,100vw)!important;min-width:0!important;max-width:none!important;column-count:1!important;column-width:auto!important;column-gap:" + (margin * 2) + "px!important;column-fill:auto!important;overflow:visible!important;overscroll-behavior:none!important;touch-action:pan-x pan-y pinch-zoom!important;}")
 				append("body p{orphans:2;widows:2;}")
 				if (!publisher) append("body :is(p,div,section,article){break-inside:auto!important;orphans:1!important;widows:1!important;}")
 				append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(var(--dropsauce-page-width,100vw) - 8px))!important;max-height:calc(var(--dropsauce-page-height,100vh) - " + (pageVertical * 2 + 8) + "px)!important;break-inside:avoid;}")

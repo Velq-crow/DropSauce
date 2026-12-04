@@ -108,6 +108,13 @@ internal class PublisherHtmlView(
 	var onPreparedBoundary: ((Int, Double, Boolean) -> Boolean)? = null
 	val canPrepareNeighbours get() = paged && hasStablePosition && !warmStandby && scaleX == 1f && scaleY == 1f
 	fun adjacentChapter(delta: Int): Int? = originalIndices.getOrNull(visibleChapter + delta)
+	fun parkForBoundary() {
+		cancelChapterTransition()
+		cancelPageAnimation()
+		speechRequest = null
+		speechQuery++
+		if (paged && ready) scrollTo(pageOffset(pageIndex), 0)
+	}
 	fun prepareLike(source: PublisherHtmlView) {
 		configure(source.css, source.scrollBackground, source.paged, source.rtl, source.bionic)
 	}
@@ -623,8 +630,8 @@ internal class PublisherHtmlView(
 			}
 			evaluateJavascript(script) {
 				previewInFlight = false
-				if (!disposed && previewActive && ticket == previewGeneration) {
-					breadcrumb("HtmlReader") { "style preview chapter=$chapter elapsedMs=${now()-started}" }
+				if (!disposed && previewActive) {
+					if (ticket == previewGeneration) breadcrumb("HtmlReader") { "style preview chapter=$chapter elapsedMs=${now()-started}" }
 					queueStylePreview()
 				}
 			}
@@ -767,7 +774,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun queueSnapshot() {
-		if (disposed || !continuous || !scrollHostLoaded || sliderJumpPending) return
+		if (disposed || !continuous || !scrollHostLoaded || sliderJumpPending || previewActive) return
 		if (snapshotInFlight) {
 			snapshotAgain = true
 			return
@@ -776,7 +783,7 @@ internal class PublisherHtmlView(
 		snapshotQueued = true
 		postDelayed({
 			snapshotQueued = false
-			if (disposed || !continuous || !scrollHostLoaded || sliderJumpPending) return@postDelayed
+			if (disposed || !continuous || !scrollHostLoaded || sliderJumpPending || previewActive) return@postDelayed
 			snapshotInFlight = true
 			val ticket = revision
 			val seekTicket = scrollSeekGeneration
@@ -785,7 +792,7 @@ internal class PublisherHtmlView(
 			evaluateJavascript("window.dsReader?.snapshot($withAnchor,${AppLogger.isRecording && withAnchor})") { json ->
 				snapshotInFlight = false
 				if (disposed || !continuous || ticket != revision) return@evaluateJavascript
-				if (seekTicket != scrollSeekGeneration || sliderJumpPending) { queueSnapshot(); return@evaluateJavascript }
+				if (seekTicket != scrollSeekGeneration || sliderJumpPending || previewActive) { queueSnapshot(); return@evaluateJavascript }
 				val result = runCatching { JSONObject(json) }.getOrNull()
 				val index = result?.optInt("chapter", -1) ?: -1
 				if (scrollSeekPending && (snapshotRetries == 0 || snapshotRetries % 20 == 0) && result?.optBoolean("ready") != true) {
@@ -1040,7 +1047,7 @@ internal class PublisherHtmlView(
 				if (completed || disposed || revision != ticket) return
 				completed = true
 				ready = true
-				breadcrumb("HtmlReader") { "paged ready chapter=$chapter layoutMs=${now()-layoutStarted} openMs=${now()-chapterOpenedAt} pages=$pageCount" }
+				breadcrumb("HtmlReader") { "paged ready chapter=$chapter layoutMs=${now()-layoutStarted} openMs=${now()-chapterOpenedAt} pages=$pageCount standby=$warmStandby" }
 				val page = if (savedPosition?.paged == true && savedPosition.layout == layoutKey()) savedPosition.coordinate.roundToInt()
 				else anchorTarget?.optInt("page", -1)?.takeIf { it >= 0 }
 					?: savedPosition?.takeIf { it.paged && it.coordinate >= 0 }?.coordinate?.roundToInt()

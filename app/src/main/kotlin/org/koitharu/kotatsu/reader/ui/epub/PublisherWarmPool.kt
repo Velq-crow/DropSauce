@@ -27,11 +27,12 @@ internal class PublisherWarmPool(
 
 	fun schedule(web: PublisherHtmlView) {
 		if (clearing || !web.canPrepareNeighbours || animator != null || request != null) return
+		val currentChapter = web.chapter
 		val targets = listOfNotNull(web.adjacentChapter(1)?.let { it to 0.0 }, web.adjacentChapter(-1)?.let { it to 1.0 })
 		if (targets.all { (index, fraction) -> views[index]?.preparedFor(web, index, fraction) == true }) return
 		val task = Runnable {
 			request = null
-			if (active() !== web || !web.canPrepareNeighbours || animator != null) return@Runnable
+			if (active() !== web || web.chapter != currentChapter || !web.canPrepareNeighbours || animator != null) return@Runnable
 			val keep = targets.map { it.first }.toSet()
 			for (index in views.keys.toList()) if (index !in keep) views.remove(index)?.dispose(clearRemote = false)
 			for ((index, fraction) in targets) {
@@ -63,6 +64,7 @@ internal class PublisherWarmPool(
 		request?.let(host::removeCallbacks)
 		request = null
 		old.warmStandby = true
+		old.parkForBoundary()
 		old.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
 		next.warmStandby = false
 		next.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO

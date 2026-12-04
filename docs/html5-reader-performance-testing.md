@@ -51,3 +51,22 @@ The next implementation adds live formatting previews (latest value, 32 ms sched
 Known limitations: native zoom is experimental in paged mode; if Chromium rejects the scale it falls back to external scaling. Continuous zoom still uses the original external transform. Selection and normal progress publication are suspended during native zoom to avoid treating magnified coordinates as a different page. Range callbacks are engine dependent; sentence-start following remains the fallback. The new warm pool needs actual Android memory and compositor testing; cold or incompatible pages use the prior loader. Cosmetic selection handles are deliberately unchanged. Desktop browser tests cannot establish Android popup or compositor behaviour.
 
 Run the expanded browser suite with Playwright and the Kotlin unit tests (including SpokenTextTest). Record real Android timings before declaring parity with main.
+
+
+## Third performance checkpoint: continuous momentum and navigation
+
+Continuous scrolling uses Android's platform spline `OverScroller` and `ViewConfiguration` minimum/maximum fling velocity. The reader consumes vertical drags after touch slop and cancels the browser touch stream before releasing a capped native fling. Fling frames apply relative deltas so iframe-window rebasing does not restore an obsolete absolute offset. In-chapter slider jumps retain ordinary momentum; opening the chapter/bookmark sheet, explicitly changing chapter, changing layout, starting selection, leaving the reader or losing window focus stops it. The single-document fallback still uses its previous touch behaviour.
+
+### Device regression matrix
+
+| Scenario | Expected result / diagnostics |
+| --- | --- |
+| One ordinary fling, then repeated maximum-speed flings (both directions) | `continuous fling start`: raw velocity, capped velocity, platform minimum/maximum and friction, projected distance/duration; `continuous fling stop`: actual relative travel and elapsed time. Compare against the original reader on the same phone, using the same book and settings. |
+| Fast fling, open chapter list, wait before choosing another chapter | Stop log reason chapter sheet (or window focus lost); no continuing manual-fling frames or chapter advancement after cancellation. |
+| Fast fling, open chapter list and choose Move progress / Peek, including distant chapters and quickly choosing again | `continuous seek start` and `continuous seek settled` use the same generation; obsolete snapshots are discarded. Check elapsed time, retries, chapter, history and reopen position. |
+| Tap an in-chapter progress slider during an uninterrupted fling | Jump once, then continue relative movement; no repeated restoration pinning. |
+| Selection margin drag | Check `moves`, `bothMoved`, `equivalent`, `classified`, `inferred`, `unclassified`, `freshMoves`, `noPointer`, `noCaret`, `geometry` and `edgeRejects` in the selection log. Test ordinary and reversed drags, crossing handles, multi-paragraph selection, mixed formatting, and selection with/without pointer samples. |
+| Local imported EPUB chapter advancement | No unsupported-local exception from progress-based online chapter tracking. Downloaded online titles must still update their remote tracks. |
+| Repeatedly show/hide bars and rotate, then turn forward/backward | `warm chapter resize retained`, completed paged layouts, warm hits/misses. No reuse of stale page geometry; reuse attached neighbours for inset changes rather than repeatedly constructing WebViews. |
+
+Standalone arithmetic tests cover fling cap, threshold, direction, invalid velocity, relative deltas and coordinate bounds. Desktop browser tests cover equivalent DOM endpoints and two-endpoint changes; Android popup delivery and spline feel remain device-specific. Native zoom and cosmetic handle redesign are not changed by this checkpoint.

@@ -127,5 +127,45 @@ class ReaderBrowserTests(unittest.TestCase):
         }""")
         self.assertTrue(result)
 
+    def test_non_edge_paragraph_teleport_is_rejected(self):
+        result = self.evaluate("""() => {
+            const a=document.querySelectorAll('p'),s=getSelection();
+            s.setBaseAndExtent(a[8].firstChild,4,a[8].firstChild,15);
+            if(!p.lockPage(document,0))return null;
+            const initial=s.toString();
+            s.setBaseAndExtent(a[2].firstChild,0,a[8].firstChild,15);
+            p.selection(document);
+            return {initial,actual:s.toString(),stats:p.selectionDiagnostics(document)};
+        }""")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["initial"], result["actual"])
+        self.assertGreaterEqual(result["stats"]["edgeRejects"], 1)
+
+    def test_speech_follows_second_page_within_sentence(self):
+        result = self.evaluate("""() => {
+            const a=document.querySelectorAll('p'),s=getSelection();
+            s.setBaseAndExtent(a[8].firstChild,0,a[14].firstChild,10);
+            const sentence=p.selection(document);
+            if(!sentence)return null;
+            return [p.followAnchor(document,sentence.start.anchor,sentence.start.quote,0,0,360,280,true),
+                    p.followAnchor(document,sentence.end.anchor,sentence.end.quote,0,0,360,280,true)];
+        }""")
+        self.assertEqual(result, [{"page": 0}, {"page": 1}])
+
+    def test_bookmark_range_identity_retained_during_speech(self):
+        result = self.evaluate("""() => {
+            const a=document.querySelectorAll('p'),s=getSelection();
+            s.setBaseAndExtent(a[3].firstChild,0,a[3].firstChild,7);
+            const saved=p.selection(document);
+            p.decorate(document,[saved],null);
+            const before=CSS.highlights.get('dropsauce-bookmark');
+            s.setBaseAndExtent(a[4].firstChild,0,a[4].firstChild,7);
+            p.decorate(document,[saved],p.selection(document));
+            return before && before===CSS.highlights.get('dropsauce-bookmark')
+                && CSS.highlights.get('dropsauce-spoken')?.size===1;
+        }""")
+        self.assertTrue(result)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

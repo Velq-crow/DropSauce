@@ -1496,6 +1496,7 @@ internal class PublisherHtmlView(
 			// Wait for Chromium's new layout to reach the compositor before
 			// querying the horizontal range. No fixed delay on ordinary page turns.
 			var completed = false
+			var zoomVerified = false
 			fun finish() {
 				if (completed || disposed || revision != ticket) return
 				completed = true
@@ -1507,7 +1508,7 @@ internal class PublisherHtmlView(
 				val measuredAtLayout = anchorTarget?.optDouble("visualScale",Double.NaN) ?: Double.NaN
 				// A delayed compositor or a publisher viewport must not install a
 				// magnified native range as our normal pagination baseline.
-				if (zoomRecoveryPosition == null && measuredAtLayout.isFinite() && !PublisherZoomGeometry.isUnit(measuredAtLayout)) {
+				if (!zoomVerified && zoomRecoveryPosition == null && measuredAtLayout.isFinite() && !PublisherZoomGeometry.isUnit(measuredAtLayout)) {
 					zoomRecoveryPosition = savedPosition ?: PublisherReadingPosition(true,"",
 						PublisherPageGeometry.index(position,anchorTarget?.optInt("count",1) ?: 1).toDouble(),
 						-1,0.0,position,"")
@@ -1534,6 +1535,7 @@ internal class PublisherHtmlView(
 							zoomRecoveryPosition = null
 							zoomRecoveryAttempts = 0
 							breadcrumb("HtmlReader") { "native zoom recovered chapter=$chapter actual=$measured pages=${candidate.count}" }
+							zoomVerified = true
 							completed = false
 							finish()
 						} else if (++zoomRecoveryAttempts <= 3) {

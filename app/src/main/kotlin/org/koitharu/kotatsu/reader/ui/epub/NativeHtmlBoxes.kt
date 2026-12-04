@@ -28,7 +28,7 @@ internal object NativeHtmlBoxes {
 	private const val END = "dsboxend"
 	private val comments = Regex("""/\*[\s\S]*?\*/""")
 	private val rules = Regex("""([^{}]+)\{([^{}]*)\}""")
-	private val blocks = "div,p,section,aside,article,blockquote,pre,figure,header,footer"
+	private val blocks = "div,p,section,aside,article,blockquote,pre,figure,header,footer,fieldset"
 	private val boxClasses = setOf(
 		"box", "system-box", "system-message", "system-notification",
 		"notification-box", "message-box", "status-window", "system-window",
@@ -74,11 +74,14 @@ internal object NativeHtmlBoxes {
 			val properties = styles[element] ?: HashMap()
 			properties.putAll(declarations(element.attr("style")))
 			val hasBoxClass = element.classNames().any { it.lowercase() in boxClasses }
-			if (!hasBoxClass && !isBox(properties)) continue
+			// Fieldsets have a visible browser-default border even without author CSS.
+			if (element.normalName() != "fieldset" && !hasBoxClass && !isBox(properties)) continue
 			if (element.parents().any { it in selected }) continue
 			selected.add(element)
 			element.prependElement(START)
 			element.appendElement(END)
+			// Android ignores fieldset semantics; normalize to a supported block after matching CSS.
+			if (element.normalName() == "fieldset") element.tagName("div")
 		}
 		return selected.size
 	}

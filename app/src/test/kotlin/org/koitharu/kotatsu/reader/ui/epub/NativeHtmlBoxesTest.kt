@@ -33,6 +33,18 @@ class NativeHtmlBoxesTest {
 	}
 
 	@Test
+	fun unstyledFieldsetIsANativeSystemBox() {
+		// Mirrors the actual ORV EPUB structure, with synthetic content.
+		val doc = Jsoup.parse("<section><p>Before</p><fieldset><h3 style='text-align:center;'>Notification</h3><p>Objective</p><p>Reward</p></fieldset><p>After</p></section>")
+		val original = doc.body().text()
+		assertEquals(1, NativeHtmlBoxes.mark(doc))
+		assertEquals(original, doc.body().text())
+		assertNotNull(doc.selectFirst("div > dsboxstart"))
+		assertNotNull(doc.selectFirst("div > dsboxend"))
+		assertNull(doc.selectFirst("fieldset"))
+	}
+
+	@Test
 	fun ordinaryParagraphsAndInvisibleBordersStayUnmarked() {
 		val doc = Jsoup.parse("<p>Normal</p><div style='border:none;background:transparent'>Still normal</div>")
 		assertEquals(0, NativeHtmlBoxes.mark(doc))

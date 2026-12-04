@@ -476,7 +476,14 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  });
  window.dsReader={
    init(list,chapterTitles,i,fraction,s,background,bold,saved=null,stableLayout=false){urls=list;titles=chapterTitles;css=s;bg=background;bionic=bold;verifyLayout=stableLayout;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction,saved);},
-   freezeZoom(frozen){zoomFrozen=!!frozen;if(!zoomFrozen){frames.forEach(measure);updateTail();}},
+   freezeZoom(frozen){
+     zoomFrozen=!!frozen;
+     if(!zoomFrozen){
+       const size=window.innerWidth+':'+window.innerHeight;
+       if(lastHeight!==size){lastHeight=size;frames.forEach(apply);}
+       frames.forEach(measure);updateTail();
+     }
+   },
    style,seek,sliderTarget,setDecorations,selectedRange,pointAt,clearSelection,managedBegin,managedDrag,managedState,managedClear,followSpoken,speechTarget,snapshot(withAnchor=false,diagnostics=false){
      const p=snapshot(withAnchor);
      if(diagnostics){

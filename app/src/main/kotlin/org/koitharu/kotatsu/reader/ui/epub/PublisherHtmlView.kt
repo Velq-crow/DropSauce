@@ -572,7 +572,13 @@ internal class PublisherHtmlView(
 		}, type)
 	}
 
-	fun beginManagedSelection(rawX: Float, rawY: Float): Boolean = managedSelection.begin(rawX, rawY)
+	fun beginManagedSelection(rawX: Float, rawY: Float): Boolean {
+		// Retain Chromium's context actions for links, images and editable fields.
+		val type = hitTestResult?.type
+		if (type == WebView.HitTestResult.IMAGE_TYPE || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
+			type == WebView.HitTestResult.SRC_ANCHOR_TYPE || type == WebView.HitTestResult.EDIT_TEXT_TYPE) return false
+		return managedSelection.begin(rawX, rawY)
+	}
 	fun dispatchManagedSelectionTouch(event: MotionEvent): Boolean = managedSelection.onTouch(event)
 	fun dismissManagedSelection(): Boolean = managedSelection.clear()
 
@@ -631,15 +637,12 @@ internal class PublisherHtmlView(
 		val before = scrollY
 		// Never jump backward to a boundary when the selected short chapter
 		// is already visible alongside another chapter.
-		val target = if (delta > 0) minOf(before+delta, maxOf(before,upper)) else maxOf(before+delta,minOf(before,lower))
+		val target = if (delta > 0) minOf(PublisherScrollMotion.advance(before,delta,maxScroll()), maxOf(before,upper))
+			else maxOf(PublisherScrollMotion.advance(before,delta,maxScroll()),minOf(before,lower))
 		scrollTo(0,target.coerceIn(0,maxScroll()))
 		return scrollY != before
 	}
 	fun canScrollManagedSelection(): Boolean = !paged && ready && !disposed
-
-	private fun resetManagedSelection() {
-		managedSelection.clear()
-	}
 
 	fun clearManagedSelection(id: Int) {
 		if (disposed) return

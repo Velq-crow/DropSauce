@@ -14,7 +14,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.Html
@@ -2548,14 +2547,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			return super.onTouchEvent(event)
 		}
 
-		private fun createSelectionHandle(): Drawable {
-			val size = (14 * resources.displayMetrics.density).toInt()
-			return GradientDrawable().apply {
-				shape = GradientDrawable.OVAL
-				setColor(ColorUtils.setAlphaComponent(selectionBackgroundColor, 255))
-				setSize(size, size)
-			}
-		}
+		private fun createSelectionHandle() = epubSelectionHandle(resources, selectionBackgroundColor)
 
 		override fun onSelectionChanged(selStart: Int, selEnd: Int) {
 			super.onSelectionChanged(selStart, selEnd)

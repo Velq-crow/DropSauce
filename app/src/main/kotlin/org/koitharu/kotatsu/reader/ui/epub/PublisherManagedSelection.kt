@@ -3,7 +3,6 @@ package org.koitharu.kotatsu.reader.ui.epub
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.ColorFilter
-import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
@@ -21,6 +20,7 @@ import org.koitharu.kotatsu.core.logs.breadcrumb
 import org.koitharu.kotatsu.core.util.ext.copyToClipboard
 import androidx.appcompat.widget.AppCompatTextView
 import android.view.ContextThemeWrapper
+import kotlin.math.roundToInt
 import kotlin.math.hypot
 
 /**
@@ -31,15 +31,14 @@ import kotlin.math.hypot
 internal class PublisherManagedSelection(private val web: PublisherHtmlView) : Drawable() {
 	private data class Handle(val x: Float, val top: Float, val bottom: Float, val rtl: Boolean)
 	private data class Centre(val x: Float, val y: Float, val anchor: Handle)
-	private data class Geometry(val start: Handle, val end: Handle, val area: RectF, val fragments: List<RectF>)
+	private data class Geometry(val start: Handle, val end: Handle, val area: RectF)
 	private data class Drag(val x: Float, val y: Float)
 	private val density = web.resources.displayMetrics.density
-	private val radius = 7f * density
+	private val handle = epubSelectionHandle(web.resources, AppCompatTextView(
+		ContextThemeWrapper(web.context, R.style.ThemeOverlay_Kotatsu_EpubSelectableText)
+	).highlightColor)
+	private val radius = handle.intrinsicWidth / 2f
 	private val reach = 24f * density
-	private val gap = 2f * density
-	private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-		color = AppCompatTextView(ContextThemeWrapper(web.context,R.style.ThemeOverlay_Kotatsu_EpubSelectableText)).highlightColor or 0xff000000.toInt()
-	}
 	private val origin = IntArray(2)
 	private val parentOrigin = IntArray(2)
 	private var host: View? = null
@@ -138,28 +137,11 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 	}
 
 	private fun centre(h: Handle, end: Boolean): Centre {
-		val direction = if (end != h.rtl) 1f else -1f
-		val outside = h.x + direction*(radius+gap)
-		val below = h.bottom+radius+gap
-		val above = h.top-radius-gap
-		val candidates = listOf(
-			outside to below, outside to above,
-			(outside+direction*radius) to (h.top+h.bottom)/2f,
-			h.x to below, h.x to above,
-		).map { (x,y) -> Centre(
-			x.coerceIn(radius,(web.width-radius).coerceAtLeast(radius)),
-			y.coerceIn(radius,(web.height-radius).coerceAtLeast(radius)),h,
-		) }
-		// Prefer the normal below/outside position. If that circle would cover
-		// selected glyphs on another line, move it to a free neighbouring area.
-		val fragments = geometry?.fragments.orEmpty()
-		return candidates.firstOrNull { c ->
-			fragments.none { rect ->
-				val dx = c.x-c.x.coerceIn(rect.left,rect.right)
-				val dy = c.y-c.y.coerceIn(rect.top,rect.bottom)
-				dx*dx+dy*dy < radius*radius
-			}
-		} ?: candidates.first()
+		// Android anchors start/end handles at 3/4 and 1/4 of their width.
+		val offset = if (end != h.rtl) radius / 2 else -radius / 2
+		val x = (h.x + offset).coerceIn(radius, (web.width - radius).coerceAtLeast(radius))
+		val y = if (h.bottom + handle.intrinsicHeight <= web.height) h.bottom + radius else h.top - radius
+		return Centre(x, y.coerceIn(radius, (web.height - radius).coerceAtLeast(radius)), h)
 	}
 	private fun visible(h: Handle) = h.bottom >= 0f && h.top <= web.height && h.x >= -radius && h.x <= web.width+radius
 
@@ -308,19 +290,10 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		val bounds = RectF((area.optDouble("left")*scale).toFloat(),(area.optDouble("top")*scale).toFloat(),
 			(area.optDouble("right")*scale).toFloat(),(area.optDouble("bottom")*scale).toFloat())
 		if (!bounds.left.isFinite() || !bounds.right.isFinite() || !bounds.top.isFinite() || !bounds.bottom.isFinite()) return false
-		val fragments = buildList {
-			val array = value.optJSONArray("fragments")
-			for (i in 0 until (array?.length() ?: 0)) {
-				val f = array?.optJSONObject(i) ?: continue
-				val rect = RectF((f.optDouble("left")*scale).toFloat(),(f.optDouble("top")*scale).toFloat(),
-					(f.optDouble("right")*scale).toFloat(),(f.optDouble("bottom")*scale).toFloat())
-				if (rect.left.isFinite() && rect.right.isFinite() && rect.top.isFinite() && rect.bottom.isFinite() && !rect.isEmpty) add(rect)
-			}
-		}
 		scrollLower = (value.optDouble("scrollMin",0.0)*scale).toInt().coerceAtLeast(0)
 		scrollUpper = (value.optDouble("scrollMax",0.0)*scale).toInt().coerceAtLeast(scrollLower)
 		selection = selected
-		geometry = Geometry(start,end,bounds,fragments)
+		geometry = Geometry(start,end,bounds)
 		val parent = web.parent as? View ?: return false
 		if (host !== parent) {
 			host?.overlay?.remove(this)
@@ -343,15 +316,15 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		for ((h,end) in listOf(g.start to false,g.end to true)) {
 			if (!visible(h)) continue
 			val c = centre(h,end)
-			val fromY = c.y.coerceIn(h.top,h.bottom)
-			paint.strokeWidth = 1.5f*density
-			canvas.drawLine(h.x,fromY,c.x,c.y,paint)
-			canvas.drawCircle(c.x,c.y,radius,paint)
+			val left = (c.x - radius).roundToInt()
+			val top = (c.y - radius).roundToInt()
+			handle.setBounds(left, top, left + handle.intrinsicWidth, top + handle.intrinsicHeight)
+			handle.draw(canvas)
 		}
 		canvas.restoreToCount(saved)
 	}
-	override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-	override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+	override fun setAlpha(alpha: Int) { handle.alpha = alpha }
+	override fun setColorFilter(colorFilter: ColorFilter?) { handle.colorFilter = colorFilter }
 	@Suppress("DEPRECATION")
 	override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 
@@ -375,7 +348,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 			menu.add(Menu.NONE,android.R.id.selectAll,2,android.R.string.selectAll)
 			menu.add(Menu.NONE,PublisherHtmlView.TEXT_DICTIONARY,3,R.string.dictionary).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
 			menu.add(Menu.NONE,PublisherHtmlView.TEXT_HIGHLIGHT,4,R.string.highlight).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-			menu.add(Menu.NONE,PublisherHtmlView.TEXT_REMOVE_HIGHLIGHT,5,R.string.remove_highlight_action)
+			menu.add(Menu.NONE,PublisherHtmlView.TEXT_REMOVE_HIGHLIGHT,5,R.string.remove_highlight_action).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
 			return true
 		}
 		override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {

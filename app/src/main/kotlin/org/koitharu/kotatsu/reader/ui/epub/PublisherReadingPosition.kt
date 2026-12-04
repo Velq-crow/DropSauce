@@ -578,16 +578,7 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const idx=index(d),a=handleGeometry(d,idx,value.start.anchor,false),b=handleGeometry(d,idx,value.end.anchor,true);
    if(!a||!b)return null;
    const rect=state.range.getBoundingClientRect();
-   const fragments=[];
-   // Only nearby line fragments are needed to keep handles off selected text.
-   for(const f of state.range.getClientRects()){
-     if(f.width<=0||f.height<=0)continue;
-     if((f.bottom>=a.top-40&&f.top<=a.bottom+40)||(f.bottom>=b.top-40&&f.top<=b.bottom+40)){
-       fragments.push({left:f.left,top:f.top,right:f.right,bottom:f.bottom});
-       if(fragments.length>=80)break;
-     }
-   }
-   return {...value,text:managedText(d,state.range,value),handles:{start:a,end:b},fragments,bounds:{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom}};
+   return {...value,text:managedText(d,state.range,value),handles:{start:a,end:b},bounds:{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom}};
  }
  function setManagedRange(d,state,a,b){
    const ak=boundaryIndex(d,a),bk=boundaryIndex(d,b);
@@ -595,9 +586,23 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const first=ak<bk?a:b,last=ak<bk?b:a;
    if(state.bounds.comparePoint(...first)!==0||state.bounds.comparePoint(...last)!==0)return managedState(d,state.id);
    const range=d.createRange();range.setStart(...first);range.setEnd(...last);
-   if(!rangeValue(d,range))return managedState(d,state.id);
+   const value=rangeValue(d,range);
+   if(!value)return managedState(d,state.id);
    state.range=range;
-   d.defaultView.CSS.highlights.set('dropsauce-active-selection',new d.defaultView.Highlight(range));
+   const idx=index(d),w=d.defaultView,highlight=new w.Highlight();
+   const firstNode=character(idx,value.start.anchor).node,lastNode=character(idx,value.end.anchor).node;
+   const runs=d.createTreeWalker(range.commonAncestorContainer,NodeFilter.SHOW_TEXT);
+   runs.currentNode=firstNode;
+   for(let node=firstNode;node;node=runs.nextNode()){
+     if(idx.byNode.has(node)||/^\s+$/.test(node.nodeValue)){
+       const part=d.createRange();
+       part.setStart(node,node===range.startContainer?range.startOffset:0);
+       part.setEnd(node,node===range.endContainer?range.endOffset:node.length);
+       highlight.add(part);
+     }
+     if(node===lastNode)break;
+   }
+   w.CSS.highlights.set('dropsauce-active-selection',highlight);
    return managedState(d,state.id);
  }
  function beginManaged(d,id,x,y,page,top,height){

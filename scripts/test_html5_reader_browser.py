@@ -240,14 +240,13 @@ class ReaderBrowserTests(unittest.TestCase):
             const value=p.beginManaged(document,17,(b.left+b.right)/2,(b.top+b.bottom)/2,0,0,280);
             return value&&{text:value.text,collapsed:getSelection().isCollapsed,
                 highlights:CSS.highlights.get('dropsauce-active-selection')?.size,
-                start:value.handles.start,end:value.handles.end,fragments:value.fragments.length};
+                start:value.handles.start,end:value.handles.end};
         }""")
         self.assertIsNotNone(result)
         self.assertEqual(result["text"], "unique")
         self.assertTrue(result["collapsed"])
         self.assertEqual(result["highlights"], 1)
         self.assertLess(result["start"]["x"], result["end"]["x"])
-        self.assertGreater(result["fragments"], 0)
 
     def test_word_end_and_paragraph_gap(self):
         result = self.evaluate("""() => {
@@ -280,6 +279,27 @@ class ReaderBrowserTests(unittest.TestCase):
             self.assertIsNone(gap)
             self.assertEqual(word, "unique")
             self.assertEqual(dragged, "unique phrase here.\nLine 04 unique phrase here.")
+
+    def test_multiline_highlight_paints_only_text_runs(self):
+        result = self.evaluate("""() => {
+            document.body.style.cssText='columns:auto;height:auto;width:110px';
+            document.body.innerHTML='<p>one two three four five</p><p>six</p>';
+            for(const el of document.querySelectorAll('p'))
+                el.style.cssText='height:auto;white-space:normal;margin:0 0 24px';
+            p.invalidate(document);
+            const range=document.createRange();
+            range.selectNodeContents(document.querySelector('p').firstChild);
+            const firstLine=range.getClientRects()[0];
+            p.beginManaged(document,31,firstLine.left+3,firstLine.top+5,-1,0,280);
+            p.allManaged(document,31);
+            return [...CSS.highlights.get('dropsauce-active-selection')].map(run=>({
+                text:run.toString(),lines:run.getClientRects().length,
+                textOnly:run.commonAncestorContainer.nodeType===Node.TEXT_NODE,
+            }));
+        }""")
+        self.assertEqual([run["text"] for run in result], ["one two three four five", "six"])
+        self.assertGreater(result[0]["lines"], 1)
+        self.assertTrue(all(run["textOnly"] for run in result))
 
     def test_managed_drag_margin_stays_on_target_line(self):
         result = self.evaluate("""() => {

@@ -169,7 +169,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    const rect=f.getBoundingClientRect(),move=p=>({x:p.x+rect.left,top:p.top+rect.top,bottom:p.bottom+rect.top,rtl:p.rtl});
    const moveRect=b=>({left:b.left+rect.left,right:b.right+rect.left,top:b.top+rect.top,bottom:b.bottom+rect.top});
    return {...value,chapter:managedChapter,viewportWidth:window.innerWidth,scrollMin:top(f),scrollMax:Math.max(top(f),top(f)+f.offsetHeight-window.innerHeight),handles:{start:move(value.handles.start),end:move(value.handles.end)},
-     fragments:(value.fragments||[]).map(moveRect),bounds:moveRect(value.bounds)};
+     bounds:moveRect(value.bounds)};
  }
  function managedClear(id){
    if(id!==managedId)return false;

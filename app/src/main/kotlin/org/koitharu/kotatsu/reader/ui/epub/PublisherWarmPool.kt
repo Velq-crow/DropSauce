@@ -30,6 +30,7 @@ internal class PublisherWarmPool(
 		val currentChapter = web.chapter
 		val targets = listOfNotNull(web.adjacentChapter(1)?.let { it to 0.0 }, web.adjacentChapter(-1)?.let { it to 1.0 })
 		if (targets.all { (index, fraction) -> views[index]?.preparedFor(web, index, fraction) == true }) return
+		if (views.values.any { it.chapter in targets.map { target -> target.first } && !it.hasStablePosition && !it.chapterLoadFailed }) return
 		val task = Runnable {
 			request = null
 			if (active() !== web || web.chapter != currentChapter || !web.canPrepareNeighbours || animator != null) return@Runnable
@@ -46,6 +47,7 @@ internal class PublisherWarmPool(
 				standby.prepareLike(web)
 				standby.open(index, fraction)
 				breadcrumb("HtmlReader") { "warm chapter start index=$index fraction=$fraction" }
+				break // Prepare one neighbour at a time to avoid concurrent layout spikes.
 			}
 		}
 		request = task
@@ -112,6 +114,8 @@ internal class PublisherWarmPool(
 		}
 		return true
 	}
+
+	fun finishAnimation() { animator?.end() }
 
 	fun clear() {
 		clearing = true

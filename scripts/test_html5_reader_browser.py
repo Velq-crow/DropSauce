@@ -167,5 +167,21 @@ class ReaderBrowserTests(unittest.TestCase):
         self.assertTrue(result)
 
 
+    def test_side_margin_maps_to_same_line(self):
+        result = self.evaluate("""() => {
+            const a=document.querySelectorAll('p'),s=getSelection();
+            s.setBaseAndExtent(a[7].firstChild,4,a[7].firstChild,15);
+            if(!p.lockPage(document,0))return null;
+            const rect=a[7].getBoundingClientRect();
+            document.dispatchEvent(new PointerEvent('pointermove',{clientX:1,clientY:(rect.top+rect.bottom)/2,bubbles:true}));
+            s.setBaseAndExtent(a[2].firstChild,0,a[7].firstChild,15);
+            p.selection(document);
+            return {sameLine:s.getRangeAt(0).startContainer===a[7].firstChild,stats:p.selectionDiagnostics(document)};
+        }""")
+        self.assertIsNotNone(result)
+        self.assertTrue(result["sameLine"])
+        self.assertGreaterEqual(result["stats"]["geometry"], 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

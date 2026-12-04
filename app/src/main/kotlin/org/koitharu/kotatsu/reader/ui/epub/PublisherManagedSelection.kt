@@ -20,9 +20,7 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.logs.breadcrumb
 import org.koitharu.kotatsu.core.util.ext.copyToClipboard
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
-import kotlin.math.abs
 import kotlin.math.hypot
-import androidx.appcompat.R as appcompatR
 
 /**
  * App-owned handles and action mode, independent of Chromium's popup windows.
@@ -32,7 +30,7 @@ import androidx.appcompat.R as appcompatR
 internal class PublisherManagedSelection(private val web: PublisherHtmlView) : Drawable() {
 	private data class Handle(val x: Float, val top: Float, val bottom: Float, val rtl: Boolean)
 	private data class Centre(val x: Float, val y: Float, val anchor: Handle)
-	private data class Geometry(val start: Handle, val end: Handle, val area: RectF)
+	private data class Geometry(val start: Handle, val end: Handle, val area: RectF, val fragments: List<RectF>)
 	private data class Drag(val x: Float, val y: Float)
 	private val density = web.resources.displayMetrics.density
 	private val radius = 7f * density
@@ -61,7 +59,6 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 	private var dragQueries = 0
 	private var coalesced = 0
 	private var startedAt = 0L
-	private var actionGeneration = 0
 	val active: Boolean get() = pending || selection != null
 	val dragging: Boolean get() = side != 0 || releasePending
 
@@ -101,14 +98,29 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 	}
 
 	private fun centre(h: Handle, end: Boolean): Centre {
-		// Offset away from the selected text and below its actual glyph box.
 		val direction = if (end != h.rtl) 1f else -1f
-		val x = (h.x + direction*(radius+gap)).coerceIn(radius, (web.width-radius).coerceAtLeast(radius))
-		val preferredY = h.bottom+radius+gap
-		val y = if (preferredY+radius <= web.height) preferredY else (h.top-radius-gap).coerceAtLeast(radius)
-		return Centre(x,y,h)
+		val outside = h.x + direction*(radius+gap)
+		val below = h.bottom+radius+gap
+		val above = h.top-radius-gap
+		val candidates = listOf(
+			outside to below, outside to above,
+			(outside+direction*radius) to (h.top+h.bottom)/2f,
+			h.x to below, h.x to above,
+		).map { (x,y) -> Centre(
+			x.coerceIn(radius,(web.width-radius).coerceAtLeast(radius)),
+			y.coerceIn(radius,(web.height-radius).coerceAtLeast(radius)),h,
+		) }
+		// Prefer the normal below/outside position. If that circle would cover
+		// selected glyphs on another line, move it to a free neighbouring area.
+		val fragments = geometry?.fragments.orEmpty()
+		return candidates.firstOrNull { c ->
+			fragments.none { rect ->
+				val dx = c.x-c.x.coerceIn(rect.left,rect.right)
+				val dy = c.y-c.y.coerceIn(rect.top,rect.bottom)
+				dx*dx+dy*dy < radius*radius
+			}
+		} ?: candidates.first()
 	}
-
 	private fun visible(h: Handle) = h.bottom >= 0f && h.top <= web.height && h.x >= -radius && h.x <= web.width+radius
 
 	private fun hit(point: Drag): Int {
@@ -125,6 +137,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		when(event.actionMasked) {
 			MotionEvent.ACTION_DOWN -> {
 				if (!active || pending) return false
+				if (releasePending) return true
 				val point = local(event.rawX,event.rawY)
 				val handle = hit(point)
 				if (handle == 0) return false
@@ -143,7 +156,9 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 				return true
 			}
 			MotionEvent.ACTION_MOVE -> {
-				if (side == 0 || releasePending) return false
+				if (side == 0) return false
+				if (releasePending) return true
+				if (dragPointer >= 0 && event.findPointerIndex(dragPointer) != 0) return true
 				val point = local(event.rawX,event.rawY)
 				initialFinger?.let {
 					if (hypot(point.x-it.x,point.y-it.y) < ViewConfiguration.get(web.context).scaledTouchSlop) return true
@@ -153,6 +168,16 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 				if (queued != null || inFlight) coalesced++
 				queued = Drag(point.x-biasX,point.y-biasY)
 				drain()
+				return true
+			}
+			MotionEvent.ACTION_POINTER_DOWN -> return side != 0
+			MotionEvent.ACTION_POINTER_UP -> {
+				if (side == 0) return false
+				if (dragPointer == event.getPointerId(event.actionIndex)) {
+					releasePending = true
+					dragPointer = -1
+					if (!pending && !inFlight && queued == null) finishDrag() else drain()
+				}
 				return true
 			}
 			MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -210,7 +235,10 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 			if (ticket != id) return@managedSelectionQuery
 			inFlight = false
 			if (!accept(value)) clear()
-			else mode?.invalidateContentRect()
+			else {
+				mode?.invalidateContentRect()
+				if (queued != null) drain() else if (releasePending) finishDrag()
+			}
 		}
 	}
 
@@ -234,8 +262,18 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		val area = value.optJSONObject("bounds") ?: return false
 		val bounds = RectF((area.optDouble("left")*scale).toFloat(),(area.optDouble("top")*scale).toFloat(),
 			(area.optDouble("right")*scale).toFloat(),(area.optDouble("bottom")*scale).toFloat())
+		if (!bounds.left.isFinite() || !bounds.right.isFinite() || !bounds.top.isFinite() || !bounds.bottom.isFinite()) return false
+		val fragments = buildList {
+			val array = value.optJSONArray("fragments")
+			for (i in 0 until (array?.length() ?: 0)) {
+				val f = array?.optJSONObject(i) ?: continue
+				val rect = RectF((f.optDouble("left")*scale).toFloat(),(f.optDouble("top")*scale).toFloat(),
+					(f.optDouble("right")*scale).toFloat(),(f.optDouble("bottom")*scale).toFloat())
+				if (rect.left.isFinite() && rect.right.isFinite() && rect.top.isFinite() && rect.bottom.isFinite() && !rect.isEmpty) add(rect)
+			}
+		}
 		selection = selected
-		geometry = Geometry(start,end,bounds)
+		geometry = Geometry(start,end,bounds,fragments)
 		val parent = web.parent as? View ?: return false
 		if (host !== parent) {
 			host?.overlay?.remove(this)
@@ -258,7 +296,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		for ((h,end) in listOf(g.start to false,g.end to true)) {
 			if (!visible(h)) continue
 			val c = centre(h,end)
-			val fromY = if (c.y < h.top) h.top else h.bottom
+			val fromY = c.y.coerceIn(h.top,h.bottom)
 			paint.strokeWidth = 1.5f*density
 			canvas.drawLine(h.x,fromY,c.x,c.y,paint)
 			canvas.drawCircle(c.x,c.y,radius,paint)

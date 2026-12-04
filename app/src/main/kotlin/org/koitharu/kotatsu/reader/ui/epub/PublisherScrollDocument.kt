@@ -167,7 +167,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    if(!value)return null;
    const rect=f.getBoundingClientRect(),move=p=>({x:p.x+rect.left,top:p.top+rect.top,bottom:p.bottom+rect.top,rtl:p.rtl});
    const moveRect=b=>({left:b.left+rect.left,right:b.right+rect.left,top:b.top+rect.top,bottom:b.bottom+rect.top});
-   return {...value,chapter:managedChapter,viewportWidth:window.innerWidth,handles:{start:move(value.handles.start),end:move(value.handles.end)},
+   return {...value,chapter:managedChapter,viewportWidth:window.innerWidth,scrollMin:top(f),scrollMax:Math.max(top(f),top(f)+f.offsetHeight-window.innerHeight),handles:{start:move(value.handles.start),end:move(value.handles.end)},
      fragments:(value.fragments||[]).map(moveRect),bounds:moveRect(value.bounds)};
  }
  function managedClear(id){
@@ -335,7 +335,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    for(let n=lo;n<=hi;n++)create(n);
    for(const n of Array.from(frames.keys())){
      const f=frames.get(n),r=f.getBoundingClientRect();
-     if((n<lo||n>hi)&&(r.bottom<=0||r.top>=window.innerHeight))remove(n);
+     if(n!==managedChapter&&(n<lo||n>hi)&&(r.bottom<=0||r.top>=window.innerHeight))remove(n);
    }
    updating=false;
  }

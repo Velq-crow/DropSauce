@@ -247,25 +247,55 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const b=r.getBoundingClientRect();
    return b.height>0?b:null;
  }
- function nearestCaret(d,x,y,limits){
-   const w=d.defaultView.innerWidth,idx=index(d);
-   if(!w||!d.caretRangeFromPoint)return null;
-   let best=null,score=Infinity;
-   // Probe the same line rather than letting a margin click resolve to the
-   // beginning of an unrelated paragraph. Bound the number of hit tests.
-   for(const px of [x,4,w-4,w*.1,w*.25,w*.5,w*.75,w*.9]){
-     const r=d.caretRangeFromPoint(Math.max(1,Math.min(w-1,px)),y);
-     const item=r&&idx.byNode.get(r.startContainer);
-     if(!item)continue;
-     const k=Math.min(item.offsets.length-1,lowerBound(item.offsets,r.startOffset));
-     const b=rectAt(d.createRange(),item,k);
-     if(b.height<=0||y<b.top-3||y>b.bottom+3)continue;
-     const offset=x>(b.left+b.right)/2?item.offsets[k]+1:item.offsets[k];
-     if(limits.comparePoint(item.node,offset)!==0)continue;
-     const distance=Math.min(Math.abs(x-b.left),Math.abs(x-b.right));
-     if(distance<score){score=distance;best=[item.node,offset];}
+ // Index only the visible page's glyphs, once per selection. A margin is
+ // mapped to the closest line and then the closest insertion point on that
+ // line; caretRangeFromPoint in blank space can resolve to another paragraph.
+ function selectionLines(d,lock){
+   if(lock.lines)return lock.lines;
+   const idx=index(d),limits=lock.bounds,range=d.createRange();
+   let lo=0,hi=idx.text.length;
+   while(lo<hi){const m=(lo+hi)>>>1,c=character(idx,m);if(limits.comparePoint(c.node,c.offset)<0)lo=m+1;else hi=m;}
+   const first=lo;
+   hi=idx.text.length;
+   while(lo<hi){const m=(lo+hi)>>>1,c=character(idx,m);if(limits.comparePoint(c.node,c.offset+1)>0)hi=m;else lo=m+1;}
+   const lines=[];
+   // Bound work for unusually dense or malformed pages.
+   for(let k=first;k<lo&&k-first<12000;k++){
+     const c=character(idx,k);
+     if(!c)continue;
+     const value=c.node.nodeValue;
+     // Do not place a caret between UTF-16 surrogate halves.
+     if(c.offset>0&&/[\uDC00-\uDFFF]/.test(value[c.offset])&&/[\uD800-\uDBFF]/.test(value[c.offset-1]))continue;
+     const length=/[\uD800-\uDBFF]/.test(value[c.offset])&&/[\uDC00-\uDFFF]/.test(value[c.offset+1]||'')?2:1;
+     range.setStart(c.node,c.offset);range.setEnd(c.node,Math.min(c.node.length,c.offset+length));
+     const rect=range.getBoundingClientRect();
+     if(rect.width<=0||rect.height<=0)continue;
+     const y=(rect.top+rect.bottom)/2;
+     let row=lines.find(r=>Math.abs(r.y-y)<=Math.max(2,Math.min(r.height,rect.height)*.4));
+     if(!row){row={y,height:rect.height,carets:[]};lines.push(row);}
+     const rtl=d.defaultView.getComputedStyle(c.node.parentElement).direction==='rtl';
+     row.carets.push({x:rtl?rect.right:rect.left,node:c.node,offset:c.offset});
+     row.carets.push({x:rtl?rect.left:rect.right,node:c.node,offset:c.offset+length});
    }
-   return best;
+   lock.lines=lines;
+   return lines;
+ }
+ function nearestCaret(d,x,y,lock){
+   const lines=selectionLines(d,lock);
+   let row=null,best=Infinity;
+   for(const candidate of lines){
+     const distance=Math.abs(candidate.y-y);
+     if(distance<best){row=candidate;best=distance;}
+   }
+   if(!row)return null;
+   let result=null,score=Infinity;
+   for(const caret of row.carets){
+     const distance=Math.abs(caret.x-x);
+     if(distance<score&&lock.bounds.comparePoint(caret.node,caret.offset)===0){
+       score=distance;result=[caret.node,caret.offset];
+     }
+   }
+   return result;
  }
  function rememberSelection(lock,sel){
    const r=sel.getRangeAt(0);
@@ -290,15 +320,27 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
      a=prev.a;b=prev.b;corrected=true;
    }else if(movingStart||movingEnd){
      const point=movingStart?a:b,old=movingStart?prev.a:prev.b;
-     const edge=movingStart?[limits.startContainer,limits.startOffset]:[limits.endContainer,limits.endOffset];
      const rect=caretRect(d,...point),oldRect=caretRect(d,...old);
      const pointer=lock.pointer;
-     if(pointer&&performance.now()-pointer.time<160&&(!rect||pointer.y<rect.top-4||pointer.y>rect.bottom+4)){
-       const nearest=nearestCaret(d,pointer.x,pointer.y,limits);
-       if(nearest){if(movingStart)a=nearest;else b=nearest;corrected=true;lock.geometry++;}
-     }else if((samePoint(point,edge)|| (movingStart?start<0:end>0))&&rect&&oldRect&&Math.abs(rect.top-oldRect.top)>Math.max(rect.height,oldRect.height)*3){
-       // Popup-driven selection has no reliable coordinates here. Preserve
-       // the last valid endpoint rather than selecting the whole page.
+     const fresh=pointer&&performance.now()-pointer.time<180;
+     if(fresh&&oldRect){
+       // Popup handles typically sit just below glyphs. Calibrate the finger
+       // offset when a drag starts near an endpoint, rather than interpreting
+       // the handle's centre as the next line.
+       const moving=movingStart?'start':'end';
+       if(lock.dragEnd!==moving){
+         lock.dragEnd=moving;
+         lock.bias=Math.max(-18,Math.min(18,pointer.y-(oldRect.top+oldRect.bottom)/2));
+       }
+       const y=pointer.y-lock.bias;
+       const nearest=nearestCaret(d,pointer.x,y,lock);
+       if(nearest&&!samePoint(point,nearest)){
+         if(movingStart)a=nearest;else b=nearest;
+         corrected=true;lock.geometry++;
+       }
+     }else if(rect&&oldRect&&Math.abs(rect.top-oldRect.top)>Math.max(rect.height,oldRect.height)*3){
+       // Some Android popup drags deliver no DOM coordinates. Reject large
+       // discontinuities anywhere in the page, not only at its first line.
        if(movingStart)a=old;else b=old;
        corrected=true;lock.edgeRejects++;
      }
@@ -325,6 +367,9 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
      d.removeEventListener('selectionchange',old.listener);
      d.removeEventListener('pointermove',old.pointerListener,true);
      d.removeEventListener('touchmove',old.pointerListener,true);
+     d.removeEventListener('pointerup',old.releaseListener,true);
+     d.removeEventListener('touchend',old.releaseListener,true);
+     d.removeEventListener('pointercancel',old.releaseListener,true);
      pageLocks.delete(d);
    }
  }
@@ -334,17 +379,21 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const bounds=width>0?pageBounds(d,page,width):null;
    if(!bounds){clearSelection(d);return false;}
    const listener=()=>clampPageSelection(d);
-   const lock={page,bounds,listener,updating:false,previous:null,pointer:null,corrections:0,edgeRejects:0,geometry:0,pointerSamples:0};
+   const lock={page,bounds,listener,updating:false,previous:null,pointer:null,corrections:0,edgeRejects:0,geometry:0,pointerSamples:0,lines:null,dragEnd:null,bias:0};
    lock.pointerListener=e=>{
      const p=e.touches?.[0]||e;
      if(Number.isFinite(p.clientX)&&Number.isFinite(p.clientY)){
        lock.pointer={x:p.clientX,y:p.clientY,time:performance.now()};lock.pointerSamples++;
      }
    };
+   lock.releaseListener=()=>{lock.pointer=null;lock.dragEnd=null;};
    pageLocks.set(d,lock);
    d.addEventListener('selectionchange',listener);
    d.addEventListener('pointermove',lock.pointerListener,true);
    d.addEventListener('touchmove',lock.pointerListener,{capture:true,passive:true});
+   d.addEventListener('pointerup',lock.releaseListener,true);
+   d.addEventListener('touchend',lock.releaseListener,true);
+   d.addEventListener('pointercancel',lock.releaseListener,true);
    clampPageSelection(d);
    return true;
  }

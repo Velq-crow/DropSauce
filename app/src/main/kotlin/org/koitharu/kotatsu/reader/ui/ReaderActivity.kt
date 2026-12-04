@@ -547,6 +547,12 @@ class ReaderActivity :
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (viewModel.isEyeReminderVisible.value) return super.dispatchTouchEvent(ev)
+        val htmlDrag = if (::readerManager.isInitialized) {
+            (readerManager.currentReader as? EpubReaderFragment)?.dispatchHtmlSelectionDrag(ev) == true
+        } else false
+        // As for PDF, finish delivering CANCEL to content for the original
+        // long-press stream, but intercept subsequent handle gestures early.
+        if (htmlDrag && !isTouchCancelled) return true
         if (dispatchPdfHandleDrag(ev)) return true
         touchHelper.dispatchTouchEvent(ev)
         if (!viewBinding.timerControl.hasGlobalPoint(ev.rawX.toInt(), ev.rawY.toInt())) {
@@ -610,6 +616,11 @@ class ReaderActivity :
 
     override fun onContentLongPress(rawX: Float, rawY: Float): Boolean {
         if (!isReaderResumed()) return false
+        val epub = readerManager.currentReader as? EpubReaderFragment
+        if (epub?.onHtmlContentLongPress(rawX,rawY) == true) {
+            isTouchCancelled = true
+            return true
+        }
         val layer = pdfLayerAt(rawX, rawY) ?: return false
         if (!layer.onLongPress(rawX, rawY)) return false
         // the finger is still down: moving it stretches the selection once it arrives, and never scrolls the page

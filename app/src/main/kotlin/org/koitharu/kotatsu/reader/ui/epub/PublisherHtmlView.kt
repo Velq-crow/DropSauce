@@ -506,14 +506,13 @@ internal class PublisherHtmlView(
 	/** Resolve at most one spoken point at a time. The newest point wins over
 	 * intermediate callbacks from fast speech or repeated skip presses. */
 	fun followSpeechAnchor(anchor: PublisherTextAnchor) {
-		if (!paged) { followSpoken(); return }
 		speechRequest = anchor
 		speechQuery++
 		drainSpeech()
 	}
 
 	private fun drainSpeech() {
-		if (speechInFlight || !paged || !hasStablePosition || hasTextSelection) return
+		if (speechInFlight || !hasStablePosition || hasTextSelection || scrollSeekPending) return
 		val anchor = speechRequest ?: return
 		speechRequest = null
 		speechInFlight = true
@@ -521,13 +520,22 @@ internal class PublisherHtmlView(
 		val layout = revision
 		val started = now()
 		val json = JSONObject.quote(anchor.quote)
-		queryText("(function(){const p=window.__dsTextPosition?.locate(document,${anchor.index},$json);return p?{page:Math.floor((p.x+scrollX+1)/(document.documentElement.clientWidth||innerWidth))}:null;})()") { result ->
+		val script = if (continuous) "window.dsReader?.speechTarget($visibleChapter,${anchor.index},$json)"
+		else "window.__dsTextPosition?.followAnchor(document,${anchor.index},$json,0,0,document.documentElement.clientWidth||innerWidth,innerHeight,$paged)"
+		queryText(script) { result ->
 			speechInFlight = false
 			if (!disposed && layout == revision && ticket == speechQuery && hasStablePosition && !hasTextSelection) {
 				val target = result?.optInt("page", -1) ?: -1
 				if (target >= 0 && target != pageIndex) {
 					breadcrumb("HtmlReader") { "tts page follow chapter=$chapter anchor=${anchor.index} from=$pageIndex to=$target lookupMs=${now()-started}" }
 					settlePage(target, true)
+				} else if (!paged) {
+					val y = result?.optDouble("y", Double.NaN) ?: Double.NaN
+					val cssWidth = result?.optDouble("viewportWidth", if (continuous) scrollCssWidth else singleCssWidth) ?: 0.0
+					if (y.isFinite() && cssWidth > 0 && width > 0) {
+						scrollTo(0, (y * width / cssWidth).roundToInt().coerceIn(0, maxScroll()))
+						if (continuous) queueSnapshot() else queueSingleAnchor()
+					}
 				}
 			}
 			drainSpeech()
@@ -1303,6 +1311,7 @@ internal class PublisherHtmlView(
 
 	private fun settlePage(index: Int, animate: Boolean, velocity: Float = 0f) {
 		if (!ready || !paged || disposed) return
+		if (nativeZoom != null || previewActive) return
 		val count = pageCount.coerceAtLeast(1)
 		val targetPage = index.coerceIn(0, count - 1)
 		val target = pageOffset(targetPage)
@@ -1455,7 +1464,7 @@ internal class PublisherHtmlView(
 		val ticket = revision
 		postDelayed({
 			pageReconcileQueued = false
-			if (!disposed && paged && ready && !hasTextSelection && !pageTouchActive && pageAnimation == null && chapterTransition == null && ticket == revision) {
+			if (!disposed && paged && ready && nativeZoom == null && !previewActive && !hasTextSelection && !pageTouchActive && pageAnimation == null && chapterTransition == null && ticket == revision) {
 				val count = pageCount
 				val target = PublisherPageGeometry.index(scrollX.toDouble() / maxScroll().coerceAtLeast(1), count)
 				if (target != pageIndex || abs(scrollX - pageOffset(target)) > 2) settlePage(target, false)

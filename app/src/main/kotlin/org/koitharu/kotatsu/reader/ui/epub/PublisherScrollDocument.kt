@@ -10,7 +10,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  if(window.dsReader)return;
  const doc=document, body=doc.body, frames=new Map();
  const hostStyle=doc.createElement('style');
- hostStyle.textContent='html,body{margin:0;padding:0;overflow-x:hidden;overflow-anchor:none;} iframe{display:block;width:100%;border:0;margin:0;padding:0;overflow:hidden;overflow-anchor:none;}';
+ hostStyle.textContent='html,body{margin:0;padding:0;overflow-x:hidden;overflow-anchor:none;touch-action:pan-x pan-y pinch-zoom;} iframe{display:block;width:100%;border:0;margin:0;padding:0;overflow:hidden;overflow-anchor:none;touch-action:pan-x pan-y pinch-zoom;}';
  doc.head.appendChild(hostStyle);
  let urls=[], titles=[], css='', bionic=false, bg='#fff', active=-1, target=null, lastHeight=0;
  let updating=false, diagnosticRestore=null, verifyLayout=false, zoomFrozen=false;
@@ -104,7 +104,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
      let st=d.getElementById('__dropsauce_style');
      if(!st){st=d.createElementNS('http://www.w3.org/1999/xhtml','style');st.id='__dropsauce_style';(d.head||d.documentElement).appendChild(st);}
      const cap=Math.max(120,window.innerHeight-32);
-     const nextStyle=css+' html,body{height:auto!important;min-height:0!important;max-width:100%!important;overflow:hidden!important;box-sizing:border-box!important;} body{display:flow-root;} body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:'+cap+'px!important;height:auto!important;object-fit:contain!important;box-sizing:border-box!important;}';
+     const nextStyle=css+' html,body{height:auto!important;min-height:0!important;max-width:100%!important;overflow:hidden!important;box-sizing:border-box!important;touch-action:pan-x pan-y pinch-zoom!important;} body{display:flow-root;} body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(100vw - 8px))!important;max-height:'+cap+'px!important;height:auto!important;object-fit:contain!important;box-sizing:border-box!important;}';
      if(st.textContent!==nextStyle)st.textContent=nextStyle;
      if(changed||f._viewportSize!==window.innerWidth+':'+window.innerHeight){pinViewportUnits(d,st);f._viewportSize=window.innerWidth+':'+window.innerHeight;}
      if(changed){

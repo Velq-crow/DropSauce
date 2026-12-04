@@ -491,6 +491,7 @@ internal class PublisherHtmlView(
 					val cancel = MotionEvent.obtain(event)
 					cancel.action = MotionEvent.ACTION_CANCEL
 					super.onTouchEvent(cancel)
+					browserTouchStarted = false
 					cancel.recycle()
 					continuousDragging = true
 					continuousConsumed = true
@@ -514,6 +515,7 @@ internal class PublisherHtmlView(
 					val cancel = MotionEvent.obtain(event)
 					cancel.action = MotionEvent.ACTION_CANCEL
 					super.onTouchEvent(cancel)
+					browserTouchStarted = false
 					cancel.recycle()
 					continuousDragging = true
 					continuousConsumed = true
@@ -588,6 +590,8 @@ internal class PublisherHtmlView(
 			setSupportMultipleWindows(false)
 			setGeolocationEnabled(false)
 			setSupportZoom(false)
+			builtInZoomControls = false
+			displayZoomControls = false
 			useWideViewPort = false
 		}
 		webViewClient = object : WebViewClient() {
@@ -972,7 +976,7 @@ internal class PublisherHtmlView(
 		return coordinate.takeIf { it >= -2 && it < scrollChapterHeight }?.coerceAtLeast(0.0)
 	}
 
-	val fraction: Double get() = if (continuous) {
+	val fraction: Double get() = nativeZoom?.position?.fraction ?: zoomRecoveryPosition?.fraction ?: if (continuous) {
 		val coordinate = continuousCoordinate()
 		if (coordinate != null && scrollRange > 0) (coordinate / scrollRange).coerceIn(0.0, 1.0) else scrollFraction
 	} else if (!ready) pending else {
@@ -1160,7 +1164,7 @@ internal class PublisherHtmlView(
 		}
 		css = style
 		paged = paginated
-		settings.setSupportZoom(false)
+		setBrowserZoomEnabled(false)
 		rtl = rightToLeft
 		bionic = boldPrefixes
 		isHorizontalScrollBarEnabled = false
@@ -1280,7 +1284,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun queueSnapshot() {
-		if (disposed || !continuous || !scrollHostLoaded || sliderJumpPending || previewActive) return
+		if (disposed || !continuous || !scrollHostLoaded || sliderJumpPending || previewActive || nativeZoom != null) return
 		if (snapshotInFlight) {
 			snapshotAgain = true
 			return
@@ -1289,7 +1293,7 @@ internal class PublisherHtmlView(
 		snapshotQueued = true
 		postDelayed({
 			snapshotQueued = false
-			if (disposed || !continuous || !scrollHostLoaded || sliderJumpPending || previewActive) return@postDelayed
+			if (disposed || !continuous || !scrollHostLoaded || sliderJumpPending || previewActive || nativeZoom != null) return@postDelayed
 			snapshotInFlight = true
 			val ticket = revision
 			val seekTicket = scrollSeekGeneration
@@ -1298,7 +1302,7 @@ internal class PublisherHtmlView(
 			evaluateJavascript("window.dsReader?.snapshot($withAnchor,${AppLogger.isRecording && withAnchor})") { json ->
 				snapshotInFlight = false
 				if (disposed || !continuous || ticket != revision) return@evaluateJavascript
-				if (seekTicket != scrollSeekGeneration || sliderJumpPending || previewActive) {
+				if (seekTicket != scrollSeekGeneration || sliderJumpPending || previewActive || nativeZoom != null) {
 					if (seekTicket != scrollSeekGeneration && scrollSeekPending) breadcrumb("HtmlReader") { "continuous snapshot discarded generation=$seekTicket current=$scrollSeekGeneration" }
 					queueSnapshot(); return@evaluateJavascript
 				}
@@ -1358,6 +1362,8 @@ internal class PublisherHtmlView(
 						if (wasSeeking) breadcrumb("HtmlReader") { "continuous seek settled generation=$seekTicket chapter=$chapter elapsedMs=${now()-scrollSeekStartedAt} retries=$snapshotRetries nativeY=$scrollY" }
 						snapshotRetries = 0
 						ready = true
+						if (zoomRecoveryPosition != null) zoomRecoveryPosition = null
+						zoomAction?.let { action -> zoomAction = null; action(); return@evaluateJavascript }
 						if (AppLogger.isRecording) {
 							val now = android.os.SystemClock.uptimeMillis()
 							if (wasSeeking || chapterChanged || abs(previousHeight - scrollChapterHeight) > 2 ||
@@ -1440,7 +1446,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun queueSingleAnchor() {
-		if (disposed || continuous || paged || !ready || singleAnchorQueued) return
+		if (disposed || continuous || paged || !ready || nativeZoom != null || singleAnchorQueued) return
 		singleAnchorQueued = true
 		val ticket = revision
 		postDelayed({
@@ -1960,10 +1966,10 @@ internal class PublisherHtmlView(
 	}
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {
-		if (nativeZoom != null || zoomRecoveryPosition != null) {
-			if (event.actionMasked == MotionEvent.ACTION_CANCEL) super.onTouchEvent(event)
-			return true
-		}
+		if (zoomRecoveryPosition != null) return true
+		if (nativeZoom != null) return browserTouch(event)
+		if (event.actionMasked == MotionEvent.ACTION_DOWN) browserTouchStarted = true
+		if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && canUseBrowserZoom && enterBrowserPinch(event)) return true
 		if (managedSelection?.active == true) {
 			// Deliver cancellation of the initiating Chromium touch stream.
 			if (event.actionMasked == MotionEvent.ACTION_CANCEL) super.onTouchEvent(event)
@@ -2013,6 +2019,7 @@ internal class PublisherHtmlView(
 					val cancel = MotionEvent.obtain(event)
 					cancel.action = MotionEvent.ACTION_CANCEL
 					super.onTouchEvent(cancel)
+					browserTouchStarted = false
 					cancel.recycle()
 					swipe = abs(dx) > abs(dy) * 1.15f
 					verticalGesture = !swipe

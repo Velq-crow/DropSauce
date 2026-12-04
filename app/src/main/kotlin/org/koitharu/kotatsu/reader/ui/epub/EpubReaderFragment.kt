@@ -1973,6 +1973,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				renderer = PublisherHtmlView(requireContext(), documents,
 					File(requireContext().filesDir, AppSettings.EPUB_CUSTOM_FONT_FILE), {
 						if (publisherHtmlView === renderer) onHtmlProgress()
+						else if (renderer.warmStandby && renderer.hasStablePosition) publisherHtmlView?.let { htmlWarmPool?.schedule(it) }
 					}, chapters.indices.filter { chapters[it].isTableOfContents }.toSet(),
 					animatePages = { isAnimationEnabled() }, remote = remote, downloaded = downloaded)
 				renderer.onTextAction = { action, selection -> onHtmlTextAction(renderer, action, selection) }
@@ -1987,6 +1988,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				htmlDecorationsDirty = true
 				onHtmlProgress()
 			}, { scrollTopClipPx }, { isRtlPagedMode }, { isAnimationEnabled() })
+			(container as? EpubZoomFrame)?.onReaderInteraction = { htmlWarmPool?.finishAnimation() }
 			val web = create()
 			publisherHtmlView = web
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
@@ -2047,6 +2049,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun destroyHtmlView() {
 		htmlWarmPool?.clear()
 		htmlWarmPool = null
+		viewBinding?.readerContainer?.onReaderInteraction = null
 		htmlSwitchJob?.cancel()
 		htmlSwitchJob = null
 		htmlProgressJob?.cancel()
@@ -2075,6 +2078,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun updateHtmlStyle(debounce: Boolean = false) {
 		val web = publisherHtmlView ?: return
 		htmlWarmPool?.clear()
+		viewBinding?.readerContainer?.isVerticalReadingMode = !isPagedMode
 		val bg = "#%06X".format(backgroundColor and 0xFFFFFF)
 		val fg = "#%06X".format(foregroundColor and 0xFFFFFF)
 		// The native selection uses TextView's themed highlightColor, not the

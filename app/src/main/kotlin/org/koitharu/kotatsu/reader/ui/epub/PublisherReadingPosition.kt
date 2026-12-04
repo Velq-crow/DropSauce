@@ -578,7 +578,9 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const idx=index(d),a=handleGeometry(d,idx,value.start.anchor,false),b=handleGeometry(d,idx,value.end.anchor,true);
    if(!a||!b)return null;
    const rect=state.range.getBoundingClientRect();
-   return {...value,text:managedText(d,state.range,value),handles:{start:a,end:b},bounds:{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom}};
+   // Range endpoints are in document order even when the moving handle crosses the fixed one.
+   const movingSide=state.drag?(boundaryIndex(d,state.drag.fixed)===value.start.anchor?2:1):0;
+   return {...value,movingSide,text:managedText(d,state.range,value),handles:{start:a,end:b},bounds:{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom}};
  }
  function setManagedRange(d,state,a,b){
    const ak=boundaryIndex(d,a),bk=boundaryIndex(d,b);

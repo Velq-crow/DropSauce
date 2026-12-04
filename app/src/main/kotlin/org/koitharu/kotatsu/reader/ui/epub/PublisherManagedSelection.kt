@@ -48,6 +48,8 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 	private var id = 0
 	private var pending = false
 	private var inFlight = false
+	private var visualSide = 0
+	private var grabOffset = Drag(0f, 0f)
 	private var side = 0
 	private var dragPointer = -1
 	private var queued: Drag? = null
@@ -95,7 +97,6 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 	private fun stopEdgeScroll() {
 		web.removeCallbacks(edgeScroll)
 		edgeScrollPosted = false
-		lastFinger = null
 	}
 	val active: Boolean get() = pending || selection != null
 	val dragging: Boolean get() = side != 0 || releasePending
@@ -110,6 +111,8 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		val ticket = ++id
 		pending = true
 		side = END
+		visualSide = END
+		grabOffset = Drag(0f, 0f)
 		initialFinger = point
 		biasX = 0f
 		biasY = 0f
@@ -166,6 +169,8 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 				val g = geometry ?: return false
 				val c = if (handle == START) centre(g.start,false) else centre(g.end,true)
 				side = handle
+				visualSide = handle
+				grabOffset = Drag(point.x - c.x, point.y - c.y)
 				dragPointer = event.getPointerId(0)
 				initialFinger = null
 				releasePending = false
@@ -189,6 +194,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 				}
 				if (queued != null || inFlight) coalesced++
 				lastFinger = point
+				invalidateSelf()
 				queued = Drag(point.x-biasX,point.y-biasY)
 				drain()
 				scheduleEdgeScroll()
@@ -207,6 +213,10 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 			}
 			MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
 				if (side == 0 && !releasePending) return false
+				if (event.actionMasked == MotionEvent.ACTION_UP && lastFinger != null && !releasePending) {
+					val point = local(event.rawX,event.rawY)
+					if (point != lastFinger) queued = Drag(point.x - biasX, point.y - biasY)
+				}
 				releasePending = true
 				stopEdgeScroll()
 				initialFinger = null
@@ -238,6 +248,8 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 	private fun finishDrag() {
 		if (pending || inFlight || selection == null) return
 		side = 0
+		lastFinger = null
+		invalidateSelf()
 		stopEdgeScroll()
 		releasePending = false
 		initialFinger = null
@@ -294,6 +306,8 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		scrollUpper = (value.optDouble("scrollMax",0.0)*scale).toInt().coerceAtLeast(scrollLower)
 		selection = selected
 		geometry = Geometry(start,end,bounds)
+		val movingSide = value.optInt("movingSide")
+		if (movingSide == START || movingSide == END) visualSide = movingSide
 		val parent = web.parent as? View ?: return false
 		if (host !== parent) {
 			host?.overlay?.remove(this)
@@ -314,8 +328,10 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		canvas.translate((origin[0]-parentOrigin[0]).toFloat(),(origin[1]-parentOrigin[1]).toFloat())
 		canvas.clipRect(0f,0f,web.width.toFloat(),web.height.toFloat())
 		for ((h,end) in listOf(g.start to false,g.end to true)) {
-			if (!visible(h)) continue
-			val c = centre(h,end)
+			val endpoint = if (end) END else START
+			val finger = if (endpoint == visualSide) lastFinger else null
+			if (finger == null && !visible(h)) continue
+			val c = if (finger == null) centre(h,end) else Centre(finger.x - grabOffset.x, finger.y - grabOffset.y, h)
 			val left = (c.x - radius).roundToInt()
 			val top = (c.y - radius).roundToInt()
 			handle.setBounds(left, top, left + handle.intrinsicWidth, top + handle.intrinsicHeight)
@@ -401,6 +417,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		if (!active && !dragging && mode == null) return false
 		val previous = id++
 		ending = true
+		lastFinger = null
 		stopEdgeScroll()
 		pending = false
 		inFlight = false

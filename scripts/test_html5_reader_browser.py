@@ -363,12 +363,13 @@ class ReaderBrowserTests(unittest.TestCase):
             const first=p.dragManaged(document,19,1,150,(next.top+next.bottom)/2,0,280);
             const second=p.dragManaged(document,19,1,150,(later.top+later.bottom)/2,0,280);
             return {fixed:initial.end.anchor+1,first:first.start.anchor,second:second.start.anchor,
-                firstEnd:first.end.anchor,secondEnd:second.end.anchor};
+                movingSide:second.movingSide,firstEnd:first.end.anchor,secondEnd:second.end.anchor};
         }""")
         self.assertIsNotNone(result)
         self.assertEqual(result["fixed"], result["first"])
         self.assertEqual(result["fixed"], result["second"])
         self.assertGreater(result["secondEnd"], result["firstEnd"])
+        self.assertEqual(result["movingSide"], 2)
 
     def test_managed_select_all_stays_on_page_and_session_isolated(self):
         result = self.evaluate("""() => {

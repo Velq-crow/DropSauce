@@ -119,11 +119,13 @@ internal class PublisherHtmlView(
 	private var zoomAction: (() -> Unit)? = null
 	private var zoomRecoveryPosition: PublisherReadingPosition? = null
 	private var zoomRecoveryAttempts = 0
+	private var continuousZoomRecoveryVerified = false
 	private var browserTouchStarted = false
 
 	val isHtmlZoomActive: Boolean get() = nativeZoom != null || zoomRecoveryPosition != null
+	val usesBrowserZoom: Boolean get() = paged || continuous
 	private val canUseBrowserZoom get() = !disposed && !warmStandby && ready && !previewActive &&
-		!scrollSeekPending && !hasTextSelection && (paged || continuous)
+		!scrollSeekPending && !hasTextSelection && usesBrowserZoom
 
 	private fun setBrowserZoomEnabled(enabled: Boolean) {
 		settings.displayZoomControls = false
@@ -257,9 +259,12 @@ internal class PublisherHtmlView(
 		setBrowserZoomEnabled(false)
 		breadcrumb("HtmlReader") { "native zoom reset chapter=$chapter actual=${state.actual} page=$settledPage pages=$pageCount range=${maxScroll()}" }
 		if (continuous) {
+			// Keep navigation deferred until the unzoomed anchor seek settles.
+			zoomRecoveryPosition = state.position
+			continuousZoomRecoveryVerified = true
+			zoomAction = action
 			evaluateJavascript("window.dsReader?.freezeZoom(false)",null)
 			openContinuous(state.chapter,state.position.fraction,state.position)
-			if (action != null) zoomAction = action
 		} else if (action != null) {
 			val ticket = revision
 			action()
@@ -276,6 +281,7 @@ internal class PublisherHtmlView(
 		zoomCheck = null
 		zoomRecoveryPosition = state.position
 		zoomRecoveryAttempts = 0
+		continuousZoomRecoveryVerified = false
 		nativeZoom = null
 		ready = false
 		documentReady = false
@@ -328,22 +334,31 @@ internal class PublisherHtmlView(
 	}
 
 	private fun enterBrowserPinch(event: MotionEvent): Boolean {
+		if (event.pointerCount != 2) return false
 		val wasStarted = browserTouchStarted
 		beginBrowserZoom() ?: return false
 		parent?.requestDisallowInterceptTouchEvent(true)
-		// Restart a valid touch stream if one-finger dragging already sent
-		// CANCEL to Chromium; otherwise keep the original first-finger DOWN.
-		if (!wasStarted) {
-			val i = if (event.actionIndex == 0) 1 else 0
-			val id = event.getPointerId(i)
-			val down = event.split(1 shl id)
-			down.action = MotionEvent.ACTION_DOWN
-			super.onTouchEvent(down)
-			down.recycle()
+		// Zoom support was disabled on the original DOWN. Restart Chromium's
+		// detector with one real surviving pointer and the new settings, then
+		// forward the unmodified POINTER_DOWN and subsequent samples.
+		if (wasStarted) {
+			val cancel = MotionEvent.obtain(event)
+			cancel.action = MotionEvent.ACTION_CANCEL
+			super.onTouchEvent(cancel)
+			cancel.recycle()
 		}
+		val i = if (event.actionIndex == 0) 1 else 0
+		val properties = MotionEvent.PointerProperties().also { event.getPointerProperties(i,it) }
+		val coords = MotionEvent.PointerCoords().also { event.getPointerCoords(i,it) }
+		val down = MotionEvent.obtain(event.downTime,event.eventTime,MotionEvent.ACTION_DOWN,1,
+			arrayOf(properties),arrayOf(coords),event.metaState,event.buttonState,
+			event.xPrecision,event.yPrecision,event.deviceId,event.edgeFlags,event.source,event.flags)
+		super.onTouchEvent(down)
+		down.recycle()
 		browserTouchStarted = true
 		return browserTouch(event)
 	}
+
 	private var styleRequestedAt = 0L
 	private var chapterOpenedAt = 0L
 	var warmStandby = false
@@ -1257,6 +1272,38 @@ internal class PublisherHtmlView(
 
 	private fun initializeScrollHost() {
 		if (scrollHostInitializing) return
+		if (zoomRecoveryPosition != null && !continuousZoomRecoveryVerified) {
+			// Do not start iframe geometry or history restoration at a residual
+			// scale after recreating the host. Verify the new document first.
+			scrollHostInitializing = true
+			val ticket = revision
+			readVisualScale { measured ->
+				if (disposed || ticket != revision || !continuous) return@readVisualScale
+				if (PublisherZoomGeometry.isUnit(measured)) {
+					setBrowserZoomEnabled(false)
+					continuousZoomRecoveryVerified = true
+					scrollHostInitializing = false
+					initializeScrollHost()
+				} else if (++zoomRecoveryAttempts <= 5) {
+					setBrowserZoomEnabled(true)
+					runCatching { zoomBy(0.5f) }
+					postDelayed({
+						if (!disposed && ticket == revision && continuous) {
+							scrollHostInitializing = false
+							initializeScrollHost()
+						}
+					},100L)
+				} else {
+					scrollHostInitializing = false
+					setBrowserZoomEnabled(false)
+					zoomAction = null
+					scrollRestoreFailed = true
+					breadcrumb("HtmlReader") { "continuous zoom recovery failed chapter=$chapter actual=$measured" }
+					onProgress()
+				}
+			}
+			return
+		}
 		scrollHostInitializing = true
 		val ticket = revision
 		val initialSeek = scrollSeekGeneration
@@ -1362,7 +1409,11 @@ internal class PublisherHtmlView(
 						if (wasSeeking) breadcrumb("HtmlReader") { "continuous seek settled generation=$seekTicket chapter=$chapter elapsedMs=${now()-scrollSeekStartedAt} retries=$snapshotRetries nativeY=$scrollY" }
 						snapshotRetries = 0
 						ready = true
-						if (zoomRecoveryPosition != null) zoomRecoveryPosition = null
+						if (zoomRecoveryPosition != null) {
+							zoomRecoveryPosition = null
+							continuousZoomRecoveryVerified = false
+							breadcrumb("HtmlReader") { "continuous zoom anchor restored chapter=$chapter coordinate=$coordinate" }
+						}
 						zoomAction?.let { action -> zoomAction = null; action(); return@evaluateJavascript }
 						if (AppLogger.isRecording) {
 							val now = android.os.SystemClock.uptimeMillis()
@@ -1394,6 +1445,13 @@ internal class PublisherHtmlView(
 	// retain the previous single-visibleChapter renderer for this reader session.
 	private fun fallbackToSingleChapter(reason: String) {
 		if (!continuous || disposed || visibleChapter !in urls.indices) return
+		if (zoomRecoveryPosition != null) {
+			zoomAction = null
+			scrollRestoreFailed = true
+			breadcrumb("HtmlReader") { "continuous zoom restoration failed reason=$reason chapter=$chapter" }
+			onProgress()
+			return
+		}
 		val index = visibleChapter
 		val position = scrollFraction
 		breadcrumb("HtmlReader") { "fallback reason=$reason retries=$snapshotRetries ${diagnosticPosition()}" }
@@ -1591,7 +1649,7 @@ internal class PublisherHtmlView(
 						val candidate = PublisherLogicalPages.fromLayout(columns,maxScroll(),width)
 						val correctRange = PublisherZoomGeometry.rangeRestored(maxScroll(),candidate.maxOffset)
 						if (PublisherZoomGeometry.isUnit(measured) && correctRange) {
-							settings.setSupportZoom(false)
+							setBrowserZoomEnabled(false)
 							// If assets or a resize genuinely changed the layout on reload,
 							// restore the text anchor rather than the old numeric page.
 							if (recovering.layout == requestedLayout && logicalPages?.count != candidate.count) {
@@ -1608,7 +1666,7 @@ internal class PublisherHtmlView(
 							completed = false
 							finish()
 						} else if (++zoomRecoveryAttempts <= 3) {
-							settings.setSupportZoom(true)
+							setBrowserZoomEnabled(true)
 							runCatching { zoomBy(0.5f) }
 							breadcrumb("HtmlReader") { "native zoom recovery retry chapter=$chapter actual=$measured attempt=$zoomRecoveryAttempts" }
 							postDelayed({
@@ -1620,7 +1678,7 @@ internal class PublisherHtmlView(
 						} else {
 							// Use the existing native-reader fallback rather than
 							// accepting a corrupted page count or saving bad progress.
-							settings.setSupportZoom(false)
+							setBrowserZoomEnabled(false)
 							restorePosition = recovering
 							zoomRecoveryPosition = null
 							zoomAction = null

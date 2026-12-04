@@ -1474,6 +1474,7 @@ internal class PublisherHtmlView(
 				}
 				if($paged&&count!==$cachedCount)result.anchors=p.pages(document,pageWidth,count);
 				result.count=count;
+				result.visualScale=window.visualViewport?.scale??null;
 				result.timing={structure:prepared-started,layout:laidOut-prepared,anchors:performance.now()-laidOut,structural,cache:count===$cachedCount};
 				return result;
 			})()
@@ -1502,6 +1503,15 @@ internal class PublisherHtmlView(
 					restorePosition = savedPosition?.copy(layout = "")
 					applyStyle(position)
 					return
+				}
+				val measuredAtLayout = anchorTarget?.optDouble("visualScale",Double.NaN) ?: Double.NaN
+				// A delayed compositor or a publisher viewport must not install a
+				// magnified native range as our normal pagination baseline.
+				if (zoomRecoveryPosition == null && measuredAtLayout.isFinite() && !PublisherZoomGeometry.isUnit(measuredAtLayout)) {
+					zoomRecoveryPosition = savedPosition ?: PublisherReadingPosition(true,"",
+						PublisherPageGeometry.index(position,anchorTarget?.optInt("count",1) ?: 1).toDouble(),
+						-1,0.0,position,"")
+					zoomRecoveryAttempts = 0
 				}
 				val recovering = zoomRecoveryPosition
 				if (recovering != null) {
@@ -1550,7 +1560,7 @@ internal class PublisherHtmlView(
 					}
 					return
 				}
-				logicalPages = PublisherLogicalPages.fromLayout(anchorTarget?.optInt("count",0) ?: 0,maxScroll(),width)
+				logicalPages = PublisherLogicalPages.capture(maxScroll(),width)
 				completedPagedLayout = requestedLayout
 				ready = true
 				breadcrumb("HtmlReader") { "paged ready chapter=$chapter layoutMs=${now()-layoutStarted} openMs=${now()-chapterOpenedAt} pages=$pageCount standby=$warmStandby" }

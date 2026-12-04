@@ -115,6 +115,7 @@ import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.util.ifZero
 import org.koitharu.kotatsu.reader.ui.BookSearch
 import org.koitharu.kotatsu.reader.ui.DictionarySheet
+import org.koitharu.kotatsu.reader.ui.ReaderInfoBarView
 import org.koitharu.kotatsu.reader.ui.ReaderState
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTts
 import org.koitharu.kotatsu.reader.ui.pager.BaseReaderAdapter
@@ -521,7 +522,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private var deferredZoomTopClearance: Int? = null
 
-	private fun updateScrollTopClearance(height: Int) {
+	private fun updateScrollTopClearance(measuredHeight: Int) {
+		val height = if (publisherHtmlView != null && !isPagedMode && settings.isReaderFullscreenEnabled) {
+			activity?.findViewById<ReaderInfoBarView>(R.id.infoBar)?.fullscreenReadingClearance() ?: measuredHeight
+		} else measuredHeight
 		// System bar animations must not resize the WebView halfway through
 		// a native pinch. Apply the most recent inset once scale one is restored.
 		if (publisherHtmlView?.isHtmlZoomActive == true) {
@@ -2027,6 +2031,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			(container as? EpubZoomFrame)?.onReaderInteraction = { htmlWarmPool?.finishAnimation() }
 			val web = create()
 			publisherHtmlView = web
+			updateScrollTopClearance(scrollTopClipPx)
 			container.addView(web, FrameLayout.LayoutParams(-1, -1).apply { topMargin = scrollTopClipPx })
 			updateHtmlStyle()
 			htmlNavigationPending = true

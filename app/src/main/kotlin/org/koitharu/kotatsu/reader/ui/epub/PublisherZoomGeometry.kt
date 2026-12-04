@@ -9,6 +9,11 @@ internal data class PublisherLogicalPages(val count: Int, val maxOffset: Int) {
 	fun index(offset: Int): Int = PublisherPageGeometry.index(offset.toDouble() / maxOffset.coerceAtLeast(1), count)
 
 	companion object {
+		// Use the original renderer's native column rounding once the scale-one
+		// compositor has settled. Never sample this range during zoom.
+		fun capture(nativeRange: Int, width: Int): PublisherLogicalPages =
+			PublisherLogicalPages(PublisherPageGeometry.count(nativeRange,width),nativeRange.coerceAtLeast(0))
+
 		fun fromLayout(columns: Int, nativeRange: Int, width: Int): PublisherLogicalPages {
 			val measured = PublisherPageGeometry.count(nativeRange, width)
 			val count = if (columns > 0) columns else measured

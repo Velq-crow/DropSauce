@@ -12,6 +12,7 @@ import android.view.MenuItem
 import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import android.view.VelocityTracker
 import android.view.animation.DecelerateInterpolator
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -113,6 +114,11 @@ internal class PublisherHtmlView(
 	private var multiTouch = false
 	private var settledPage = 0
 	private var gesturePage = 0
+	private var gestureStartX = 0
+	private var interruptedPage: Int? = null
+	private var velocityTracker: VelocityTracker? = null
+	private val flingMin = ViewConfiguration.get(context).scaledMinimumFlingVelocity
+	private val flingMax = ViewConfiguration.get(context).scaledMaximumFlingVelocity
 	private var pageAnimation: ValueAnimator? = null
 	private var pageTouchActive = false
 	private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -1035,11 +1041,13 @@ internal class PublisherHtmlView(
 		previous?.cancel()
 	}
 
-	private fun settlePage(index: Int, animate: Boolean) {
+	private fun settlePage(index: Int, animate: Boolean, velocity: Float = 0f) {
 		if (!ready || !paged || disposed) return
 		val count = pageCount.coerceAtLeast(1)
 		val targetPage = index.coerceIn(0, count - 1)
 		val target = pageOffset(targetPage)
+		val before = scrollX
+		breadcrumb("HtmlReader") { "page settle chapter=$chapter from=$before target=$target page=$targetPage velocity=$velocity animate=$animate count=$count" }
 		cancelPageAnimation()
 		settledPage = targetPage
 		pending = PublisherPageGeometry.fraction(targetPage, count)
@@ -1049,7 +1057,7 @@ internal class PublisherHtmlView(
 			return
 		}
 		val animator = ValueAnimator.ofInt(scrollX, target).apply {
-			duration = (100L + 110L * abs(target - scrollX) / width.coerceAtLeast(1)).coerceIn(100L, 210L)
+			duration = PublisherPageGesture.duration(target - scrollX, width, velocity)
 			interpolator = DecelerateInterpolator()
 			addUpdateListener { animation -> scrollTo(animation.animatedValue as Int, 0) }
 			addListener(object : AnimatorListenerAdapter() {
@@ -1057,6 +1065,7 @@ internal class PublisherHtmlView(
 					if (pageAnimation !== animation || disposed) return
 					pageAnimation = null
 					scrollTo(target, 0)
+					breadcrumb("HtmlReader") { "page settled chapter=$chapter page=$targetPage actual=$scrollX target=$target" }
 					onProgress()
 				}
 			})
@@ -1221,15 +1230,24 @@ internal class PublisherHtmlView(
 			verticalGesture = false
 			return true
 		}
+		if (paged) {
+			if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+				velocityTracker?.recycle()
+				velocityTracker = VelocityTracker.obtain()
+			}
+			velocityTracker?.addMovement(event)
+		}
 		when (event.actionMasked) {
 			MotionEvent.ACTION_DOWN -> {
 				downX = event.x; downY = event.y
 				startFraction = fraction; swipe = false; multiTouch = false; verticalGesture = false
 				pageTouchActive = paged && ready
 				if (pageTouchActive) {
+					interruptedPage = if (pageAnimation != null) pageIndex else null
 					cancelPageAnimation()
-					gesturePage = pageIndex
-					scrollTo(pageOffset(gesturePage), 0)
+					gestureStartX = scrollX
+					gesturePage = PublisherPageGeometry.index(scrollX.toDouble() / maxScroll().coerceAtLeast(1), pageCount)
+					breadcrumb("HtmlReader") { "page down chapter=$chapter page=$gesturePage x=$gestureStartX interrupted=$interruptedPage" }
 				}
 			}
 			MotionEvent.ACTION_POINTER_DOWN -> multiTouch = true
@@ -1252,7 +1270,7 @@ internal class PublisherHtmlView(
 						val shift = if (rtl) dx else -dx
 						val lower = pageOffset(gesturePage - 1)
 						val upper = pageOffset(gesturePage + 1)
-						scrollTo((pageOffset(gesturePage) + shift.roundToInt()).coerceIn(lower, upper), 0)
+						scrollTo((gestureStartX + shift.roundToInt()).coerceIn(lower, upper), 0)
 					}
 					return true
 				}
@@ -1267,14 +1285,29 @@ internal class PublisherHtmlView(
 				if (swipe) {
 					swipe = false
 					val dx = event.x - downX
-					val elapsed = event.eventTime - event.downTime
-					val commit = abs(dx) >= width * .12f || (elapsed < 250L && abs(dx) >= touchSlop * 2)
-					if (!multiTouch && commit) step(if ((dx < 0) != rtl) 1 else -1)
-					else settlePage(gesturePage, true)
+					velocityTracker?.computeCurrentVelocity(1000, flingMax.toFloat())
+					val vx = velocityTracker?.xVelocity ?: 0f
+					velocityTracker?.recycle()
+					velocityTracker = null
+					val delta = if (multiTouch) 0 else PublisherPageGesture.direction(dx, vx, width, touchSlop, flingMin, rtl)
+					val target = gesturePage + delta
+					breadcrumb("HtmlReader") { "page swipe chapter=$chapter base=$gesturePage dx=$dx velocity=$vx delta=$delta x=$scrollX count=$pageCount" }
+					interruptedPage = null
+					when {
+						target >= pageCount && visibleChapter < urls.lastIndex -> openVisible(visibleChapter + 1, 0.0, animateBoundary = true)
+						target < 0 && visibleChapter > 0 -> openVisible(visibleChapter - 1, 1.0, animateBoundary = true)
+						else -> settlePage(target, true, vx)
+					}
 					return true
 				}
+				velocityTracker?.recycle()
+				velocityTracker = null
 				val result = super.onTouchEvent(event)
-				if (paged && ready && !multiTouch) reconcilePage()
+				val interrupted = interruptedPage
+				interruptedPage = null
+				if (paged && ready && !multiTouch && !hasTextSelection) {
+					if (interrupted != null) settlePage(interrupted, true) else reconcilePage()
+				}
 				val dy = event.y - downY
 				if (ready && !paged && !multiTouch && abs(dy) > 64 * resources.displayMetrics.density &&
 					abs(dy) > abs(event.x - downX) * 1.5f &&
@@ -1290,6 +1323,9 @@ internal class PublisherHtmlView(
 				return result
 			}
 			MotionEvent.ACTION_CANCEL -> {
+				velocityTracker?.recycle()
+				velocityTracker = null
+				interruptedPage = null
 				pageTouchActive = false
 				if (verticalGesture) { verticalGesture = false; return true }
 				if (swipe) {
@@ -1309,6 +1345,8 @@ internal class PublisherHtmlView(
 		prefetchGeneration++
 		prefetchTask?.cancel(true)
 		prefetchExecutor.shutdownNow()
+		velocityTracker?.recycle()
+		velocityTracker = null
 		remote?.clearPrepared()
 		selectionMode?.finish()
 		selectionMode = null

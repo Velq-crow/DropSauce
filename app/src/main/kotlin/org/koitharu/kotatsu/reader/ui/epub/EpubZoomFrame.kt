@@ -69,6 +69,9 @@ class EpubZoomFrame @JvmOverloads constructor(
 		animateScaleTo(zoomScale * ZOOM_OUT_FACTOR, width / 2f, height / 2f)
 	}
 
+	internal fun resetReaderZoom() = resetZoom()
+	internal fun refreshReaderTransform() = applyTransform()
+
 	private fun resetZoom() {
 		animator?.cancel()
 		zoomScale = MIN_SCALE
@@ -103,12 +106,13 @@ class EpubZoomFrame @JvmOverloads constructor(
 
 	private fun applyTransform() {
 		val child = activeChild() ?: return
+		val native = (child as? PublisherHtmlView)?.applyReaderZoom(zoomScale, translationXValue, translationYValue) == true
 		child.pivotX = 0f
 		child.pivotY = 0f
-		child.scaleX = zoomScale
-		child.scaleY = zoomScale
-		child.translationX = translationXValue
-		child.translationY = translationYValue
+		child.scaleX = if (native) 1f else zoomScale
+		child.scaleY = if (native) 1f else zoomScale
+		child.translationX = if (native) 0f else translationXValue
+		child.translationY = if (native) 0f else translationYValue
 		if (child is PublisherHtmlView) {
 			removeCallbacks(zoomDiagnostic)
 			postDelayed(zoomDiagnostic, 220L)

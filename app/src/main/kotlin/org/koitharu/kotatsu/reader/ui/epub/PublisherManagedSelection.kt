@@ -19,7 +19,8 @@ import org.json.JSONObject
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.logs.breadcrumb
 import org.koitharu.kotatsu.core.util.ext.copyToClipboard
-import org.koitharu.kotatsu.core.util.ext.getThemeColor
+import androidx.appcompat.widget.AppCompatTextView
+import android.view.ContextThemeWrapper
 import kotlin.math.hypot
 
 /**
@@ -37,7 +38,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 	private val reach = 24f * density
 	private val gap = 2f * density
 	private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-		color = web.context.getThemeColor(android.R.attr.colorAccent)
+		color = AppCompatTextView(ContextThemeWrapper(web.context,R.style.ThemeOverlay_Kotatsu_EpubSelectableText)).highlightColor or 0xff000000.toInt()
 	}
 	private val origin = IntArray(2)
 	private val parentOrigin = IntArray(2)
@@ -355,7 +356,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 	override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 
 	private fun showActions() {
-		if (selection == null || releasePending) return
+		if (selection == null || releasePending || side != 0 && initialFinger == null) return
 		val existing = mode
 		if (existing != null) {
 			existing.invalidate()

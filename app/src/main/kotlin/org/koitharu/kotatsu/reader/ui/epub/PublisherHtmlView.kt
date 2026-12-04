@@ -213,7 +213,7 @@ internal class PublisherHtmlView(
 			val range = maxScroll()
 			val atUnit = PublisherZoomGeometry.isUnit(measured)
 			val rangeRestored = PublisherZoomGeometry.rangeRestored(range,state.baselineRange)
-			if (target == null && !atUnit && measured.isFinite() && measured > 1.0) {
+			if (target == null && !atUnit && measured.isFinite() && measured > 1.02) {
 				breadcrumb("HtmlReader") { "browser pinch settled chapter=$chapter scale=$measured page=$pageIndex" }
 				return@readVisualScale
 			}
@@ -243,12 +243,24 @@ internal class PublisherHtmlView(
 		}
 	}
 
+	private fun cancelBrowserMotion() {
+		// A pinch release can leave native momentum running. Stop it before
+		// our exact scale-one anchor restore, without starting a tap.
+		val time = now()
+		val event = MotionEvent.obtain(time,time,MotionEvent.ACTION_DOWN,width/2f,height/2f,0)
+		super.onTouchEvent(event)
+		event.action = MotionEvent.ACTION_CANCEL
+		super.onTouchEvent(event)
+		event.recycle()
+	}
+
 	private fun finishNativeZoom(state: NativeZoom) {
 		if (nativeZoom !== state || disposed) return
 		zoomCheck?.let(::removeCallbacks)
 		zoomCheck = null
 		val action = zoomAction
 		zoomAction = null
+		cancelBrowserMotion()
 		if (paged && state.pages != null) {
 			logicalPages = state.pages
 			settledPage = state.position.coordinate.roundToInt().coerceIn(0,state.pages.count-1)
@@ -618,6 +630,10 @@ internal class PublisherHtmlView(
 				if (continuous) return request.isForMainFrame || positions[key(request.url)] == null
 				if (!request.isForMainFrame) return true
 				val target = positions[key(request.url)] ?: return true
+				if (isHtmlZoomActive) {
+					leaveNativeZoom { openVisible(target,0.0) }
+					return true
+				}
 				if (target != visibleChapter) {
 					cancelChapterTransition()
 					cancelPageAnimation()
@@ -835,7 +851,7 @@ internal class PublisherHtmlView(
 		val ticket = revision
 		val seek = scrollSeekGeneration
 		evaluateJavascript(script) { raw ->
-			if (disposed || ticket != revision || seek != scrollSeekGeneration) callback(null)
+			if (disposed || ticket != revision || seek != scrollSeekGeneration || !hasStablePosition) callback(null)
 			else callback(runCatching { JSONObject(raw) }.getOrNull())
 		}
 	}

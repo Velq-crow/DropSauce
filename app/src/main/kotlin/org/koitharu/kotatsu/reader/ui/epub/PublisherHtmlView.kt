@@ -68,6 +68,7 @@ internal class PublisherHtmlView(
 	private var lastAnchorCapture = 0L
 	private var trailingAnchorQueued = false
 	private var pageAnchors: List<PublisherTextAnchor?> = emptyList()
+	private var completedPagedLayout: String? = null
 	private val pageAnchorCache = android.util.LruCache<String, List<PublisherTextAnchor?>>(5)
 	private var singleAnchorQueued = false
 	private var singleCssWidth = 0.0
@@ -88,7 +89,8 @@ internal class PublisherHtmlView(
 		urls.getOrNull(visibleChapter)?.let(epubResources::remoteChapterEntry)?.let { remote?.failed(it) } == true
 	var scrollRestoreFailed = false
 		private set
-	val hasStablePosition: Boolean get() = ready && !disposed && nativeZoom == null && !previewActive && !sliderJumpPending && visibleChapter in urls.indices && !chapterLoadFailed
+	val hasStablePosition: Boolean get() = ready && !disposed && nativeZoom == null && !previewActive && !sliderJumpPending &&
+		(!paged || completedPagedLayout == layoutKey()) && visibleChapter in urls.indices && !chapterLoadFailed
 	private var ready = false
 	private var documentReady = false
 	private var disposed = false
@@ -227,9 +229,16 @@ internal class PublisherHtmlView(
 	fun prepareLike(source: PublisherHtmlView) {
 		configure(source.css, source.scrollBackground, source.paged, source.rtl, source.bionic)
 	}
+	fun matchesConfiguration(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean): Boolean =
+		!previewActive && styleRequest == null && css == style && scrollBackground == background && paged == paginated &&
+			rtl == rightToLeft && bionic == boldPrefixes
+
+	fun matchesPreparedLayout(source: PublisherHtmlView): Boolean =
+		paged && source.paged && layoutKey() == source.layoutKey() && css == source.css && scrollBackground == source.scrollBackground
+
 	fun preparedFor(source: PublisherHtmlView, chapter: Int, fraction: Double): Boolean =
-		warmStandby && hasStablePosition && this.chapter == chapter && paged && source.paged &&
-			layoutKey() == source.layoutKey() && pageIndex == PublisherPageGeometry.index(fraction, pageCount)
+		warmStandby && hasStablePosition && this.chapter == chapter && matchesPreparedLayout(source) &&
+			pageIndex == PublisherPageGeometry.index(fraction, pageCount)
 
 	private val prefetchExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 	private var prefetchTask: java.util.concurrent.Future<*>? = null
@@ -955,7 +964,7 @@ internal class PublisherHtmlView(
 		val index = visibleChapter
 		val task = Runnable {
 			prefetchRequest = null
-			if (disposed || !ready || !paged || visibleChapter != index) return@Runnable
+			if (warmStandby || disposed || !hasStablePosition || !paged || visibleChapter != index) return@Runnable
 			lastPrefetchChapter = index
 			val ticket = ++prefetchGeneration
 			prefetchTask?.cancel(true)
@@ -1313,6 +1322,7 @@ internal class PublisherHtmlView(
 			fun finish() {
 				if (completed || disposed || revision != ticket) return
 				completed = true
+				completedPagedLayout = layoutKey()
 				ready = true
 				breadcrumb("HtmlReader") { "paged ready chapter=$chapter layoutMs=${now()-layoutStarted} openMs=${now()-chapterOpenedAt} pages=$pageCount standby=$warmStandby" }
 				val page = if (savedPosition?.paged == true && savedPosition.layout == layoutKey()) savedPosition.coordinate.roundToInt()
@@ -1561,7 +1571,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun scrollPixels(delta: Int): Boolean {
-		if (!ready || paged || delta == 0) return false
+		if (!hasStablePosition || paged || scrollSeekPending || delta == 0) return false
 		if (continuous) {
 			if (!canScrollVertically(if (delta > 0) 1 else -1)) { queueSnapshot(); return false }
 			scrollBy(0, delta)
@@ -1616,7 +1626,10 @@ internal class PublisherHtmlView(
 
 	override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
 		val position = if (paged && ready) pending else fraction
-		val exact = precisePosition()
+		// Dimensions have already changed at this callback: do not mistake the
+		// previous page coordinate for an exact position in the new layout.
+		val exact = precisePosition()?.copy(layout = "")
+		val standbyBoundary = if (position >= .5) 1.0 else 0.0
 		super.onSizeChanged(w, h, oldw, oldh)
 		if (leaveNativeZoom { if (documentReady && !disposed) { restorePosition = exact; applyStyle(position) } }) return
 		if (!paged || !documentReady || disposed || w <= 0 || h <= 0 || (w == oldw && h == oldh)) return
@@ -1625,8 +1638,8 @@ internal class PublisherHtmlView(
 		val ticket = revision
 		postDelayed({
 			if (!disposed && paged && documentReady && ticket == revision && pageResizeGeneration == generation) {
-				restorePosition = exact ?: restorePosition
-				applyStyle(position)
+				restorePosition = if (warmStandby) null else exact ?: restorePosition
+				applyStyle(if (warmStandby) standbyBoundary else position)
 			}
 		}, 80L)
 	}

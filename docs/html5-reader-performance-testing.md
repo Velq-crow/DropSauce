@@ -107,3 +107,20 @@ Capture the normal-scale compositor's page count, extent and offsets once per co
 Diagnostics: `native zoom requested` (actual browser scale, requested factor, accepted, attempt, physical and baseline ranges), `native zoom reset`, `native zoom recovery`, `native zoom recovered`, `native zoom recovery retry`, `native zoom recovery failed`, and `zoom geometry` (logical page count/range and physical range).
 
 PublisherZoomGeometryTest covers the residual scale values from the pre-fix device log (1.010919 and 1.014518), frozen page geometry, device-pixel rounding, pan bounds and clamped reset requests. Continuous zoom remains unchanged. Android compilation and device validation are required before calling native zoom fixed.
+
+
+## Sixth checkpoint: native pinch and discrete zoom transition refinements
+
+The device log showed the first continuous pinch starting at 20:04:19.633, a top-inset change at 20:04:19.682, then a forced return from 2.5x to 1x after release. Paged CSS still prohibited touch gestures. Both are corrected at the source: enable WebView pinch support before DOWN, permit pinch/pan in the page and host CSS, retain custom normal-scale page turns, preserve the original touch stream when possible, defer inset/resize effects until scale one, and cancel pending remote prefetch. Existing in-flight standby WebView rendering may still finish; do not tear it down mid-pinch. Double-tap now waits for the second UP and is superseded by a second finger or drag. Discrete zoom animates for 220 ms using display-clock scale requests (no per-frame JavaScript queries), with actual visual scale verified afterwards. Real pinch still belongs to Chromium. This animation is provisional until measured on the Android device.
+
+| Test | Expected result |
+| --- | --- |
+| Cold-open a chapter; pinch immediately, especially while system bars settle | No forced zoom reset from top-inset changes; no abrupt jump. |
+| Pinch gradually from 1x to 2.5x and back, in both paged and continuous mode | Browser magnification follows fingers; logical page count and reading anchor stay stable. |
+| Double tap to zoom, then immediately pinch inward/outward | Smooth discrete animation; touch interrupts it; pinch can change scale or return to normal. |
+| Start a second tap, then place a second finger before release | Treat the stream as pinch, not double tap. |
+| Pan while magnified, then return to 1x and swipe pages | Native pan at zoom; original custom page gesture at normal scale. |
+| Change orientation, formatting, or chapter while magnified | Preserve normal-scale text anchor and apply deferred geometry/navigation safely. |
+| Manga/manhwa/PDF/native novel reader | No changes to their existing touch/zoom paths. |
+
+Log markers: `browser zoom animation`, `browser zoom gesture end`, `browser pinch settled`, `zoom ui frame clock` (gesture number, callback count, maximum interval, gaps over 25 ms), `zoom viewport resize deferred`, and `native zoom reset`. Frame-clock gaps are UI-thread scheduling indicators, not GPU/compositor frame presentation measurements. First-time Chromium tile rasterisation may still contribute to visible stutter. Continuous zoom remains confined to the loaded chapter window and restores the pre-zoom anchor. Android build and gesture validation remain necessary.

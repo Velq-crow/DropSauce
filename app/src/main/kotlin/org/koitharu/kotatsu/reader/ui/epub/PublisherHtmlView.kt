@@ -80,6 +80,7 @@ internal class PublisherHtmlView(
 	private var snapshotAgain = false
 	private var scrollSeekPending = false
 	private var scrollSeekGeneration = 0
+	private var scrollSeekStartedAt = 0L
 	private var snapshotRetries = 0
 	private var lastDiagnosticSample = 0L
 	private val continuous get() = !paged && epubResources.supportsContinuous && scrollUrl != null && !continuousDisabled
@@ -270,7 +271,6 @@ internal class PublisherHtmlView(
 	private var scrollFlingDistance = 0L
 	private var continuousTracker: VelocityTracker? = null
 	private var continuousPointer = -1
-	private var continuousDownX = 0f
 	private var continuousDownY = 0f
 	private var continuousLastY = 0f
 	private var continuousRemainder = 0f
@@ -334,7 +334,6 @@ internal class PublisherHtmlView(
 				stopScrollMomentum("touch")
 				continuousConsumed = false
 				continuousPointer = event.getPointerId(0)
-				continuousDownX = event.x
 				continuousDownY = event.y
 				continuousLastY = event.y
 				continuousTracker = VelocityTracker.obtain().apply { addMovement(event) }
@@ -352,7 +351,7 @@ internal class PublisherHtmlView(
 				if (i < 0) return if (continuousConsumed) true else super.onTouchEvent(event)
 				val y = event.getY(i)
 				val dy = y - continuousDownY
-				if (!continuousDragging && abs(dy) > touchSlop && abs(dy) > abs(event.getX(i)-continuousDownX)) {
+				if (!continuousDragging && abs(dy) > touchSlop) {
 					val cancel = MotionEvent.obtain(event)
 					cancel.action = MotionEvent.ACTION_CANCEL
 					super.onTouchEvent(cancel)
@@ -375,7 +374,7 @@ internal class PublisherHtmlView(
 				// An event stream can contain DOWN/UP with no intermediate MOVE.
 				// Don't let such a fast vertical gesture launch an uncapped WebView fling.
 				if (!continuousConsumed && continuousPointer >= 0 && event.actionMasked == MotionEvent.ACTION_UP &&
-					abs(event.y-continuousDownY) > touchSlop && abs(event.y-continuousDownY) > abs(event.x-continuousDownX)) {
+					abs(event.y-continuousDownY) > touchSlop) {
 					val cancel = MotionEvent.obtain(event)
 					cancel.action = MotionEvent.ACTION_CANCEL
 					super.onTouchEvent(cancel)
@@ -1018,9 +1017,13 @@ internal class PublisherHtmlView(
 		scrollFraction = position
 		pending = position
 		scrollSeekPending = true
-		scrollSeekGeneration++
+		val seekTicket = ++scrollSeekGeneration
+		scrollSeekStartedAt = now()
+		snapshotAgain = false
 		snapshotRetries = 0
+		lastAnchorCapture = 0L
 		ready = false
+		breadcrumb("HtmlReader") { "continuous seek start generation=$seekTicket chapter=$chapter fraction=$position nativeY=$scrollY" }
 		if (scrollHostLoaded) {
 			evaluateJavascript("window.dsReader?.seek($index,$position,${restoreJson(saved, false)})") { queueSnapshot() }
 		} else if (!scrollHostOpening) {
@@ -1081,7 +1084,10 @@ internal class PublisherHtmlView(
 			evaluateJavascript("window.dsReader?.snapshot($withAnchor,${AppLogger.isRecording && withAnchor})") { json ->
 				snapshotInFlight = false
 				if (disposed || !continuous || ticket != revision) return@evaluateJavascript
-				if (seekTicket != scrollSeekGeneration || sliderJumpPending || previewActive) { queueSnapshot(); return@evaluateJavascript }
+				if (seekTicket != scrollSeekGeneration || sliderJumpPending || previewActive) {
+					if (seekTicket != scrollSeekGeneration && scrollSeekPending) breadcrumb("HtmlReader") { "continuous snapshot discarded generation=$seekTicket current=$scrollSeekGeneration" }
+					queueSnapshot(); return@evaluateJavascript
+				}
 				val result = runCatching { JSONObject(json) }.getOrNull()
 				val index = result?.optInt("chapter", -1) ?: -1
 				if (scrollSeekPending && (snapshotRetries == 0 || snapshotRetries % 20 == 0) && result?.optBoolean("ready") != true) {
@@ -1135,6 +1141,7 @@ internal class PublisherHtmlView(
 						}
 						restorePosition = null
 						scrollSeekPending = false
+						if (wasSeeking) breadcrumb("HtmlReader") { "continuous seek settled generation=$seekTicket chapter=$chapter elapsedMs=${now()-scrollSeekStartedAt} retries=$snapshotRetries nativeY=$scrollY" }
 						snapshotRetries = 0
 						ready = true
 						if (AppLogger.isRecording) {
@@ -1662,6 +1669,11 @@ internal class PublisherHtmlView(
 				applyStyle(if (warmStandby) standbyBoundary else position)
 			}
 		}, 80L)
+	}
+
+	override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+		if (!hasWindowFocus && !disposed && continuous) stopScrollMomentum("window focus lost")
+		super.onWindowFocusChanged(hasWindowFocus)
 	}
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {

@@ -110,10 +110,11 @@ internal class PublisherHtmlView(
 	// DOM columns and reading history are independent of the physical zoomed
 	// scroll extent. The browser's visualViewport is the authority for zoom.
 	private data class NativeZoom(val position: PublisherReadingPosition, val pages: PublisherLogicalPages?,
-		val baseX: Int, val baselineRange: Int, val chapter: Int,
+		val baseX: Int, val baselineRange: Int, val chapter: Int, val baselineWidth: Int,
 		var actual: Double = 1.0, var target: Float? = null, var attempts: Int = 0,
 		var verifying: Boolean = false, var unitSamples: Int = 0, var touchActive: Boolean = false,
-		var generation: Int = 0, var gestureStarted: Long = 0L, var gestureSamples: Int = 0)
+		var generation: Int = 0, var gestureStarted: Long = 0L, var gestureSamples: Int = 0,
+		var panClamps: Int = 0)
 	private var nativeZoom: NativeZoom? = null
 	private var zoomCheck: Runnable? = null
 	private var zoomAction: (() -> Unit)? = null
@@ -124,6 +125,8 @@ internal class PublisherHtmlView(
 	private var browserZoomAnimator: ValueAnimator? = null
 	private var browserZoomPreparing = false
 	private var zoomLayoutDirty = false
+	private var correctingZoomPan = false
+	private var zoomPanCheckQueued = false
 	private var zoomGestureNumber = 0
 	private var zoomFrameProbe: android.view.Choreographer.FrameCallback? = null
 	private var zoomFrameCount = 0
@@ -159,7 +162,7 @@ internal class PublisherHtmlView(
 		pageTouchActive = false
 		swipe = false
 		verticalGesture = false
-		val state = NativeZoom(saved,pages,if (paged) pageOffset(pageIndex) else 0,maxScroll(),visibleChapter)
+		val state = NativeZoom(saved,pages,if (paged) pageOffset(pageIndex) else 0,maxScroll(),visibleChapter,width)
 		nativeZoom = state
 		speechQuery++
 		if (continuous) {
@@ -281,6 +284,7 @@ internal class PublisherHtmlView(
 			if (state.touchActive || browserZoomPreparing || browserZoomAnimator != null) return@readVisualScale
 			if (generation != state.generation) { updateNativeZoom(state); return@readVisualScale }
 			if (measured.isFinite() && measured > 0) state.actual = measured
+			constrainZoomPage(state)
 			val target = state.target
 			val range = maxScroll()
 			val atUnit = PublisherZoomGeometry.isUnit(measured)
@@ -314,6 +318,34 @@ internal class PublisherHtmlView(
 			val completed = measured.isFinite() && measured > 0 && runCatching { zoomBy(factor) }.isSuccess
 			breadcrumb("HtmlReader") { "native zoom requested=${target ?: 1f} actual=$measured factor=$factor requestCompleted=$completed attempt=${state.attempts} nativeRange=$range baseline=${state.baselineRange} chapter=$chapter" }
 			scheduleZoomCheck(state)
+		}
+	}
+
+	// Chromium owns the gesture and rendering, but its scroll range spans all
+	// columns. Keep the native viewport within the page captured on entry.
+	// Only correct an actual boundary violation, never ordinary in-page pan.
+	private fun constrainZoomPage(state: NativeZoom) {
+		val pages = state.pages ?: return
+		if (disposed || nativeZoom !== state || !paged || correctingZoomPan ||
+			zoomLayoutDirty || width != state.baselineWidth || width <= 0) return
+		val bounds = PublisherZoomGeometry.pagePanBounds(pages,
+			state.position.coordinate.roundToInt(),state.baselineWidth,maxScroll(),width)
+		val target = scrollX.coerceIn(bounds.first,bounds.last)
+		if (target == scrollX) return
+		state.panClamps++
+		correctingZoomPan = true
+		try { scrollTo(target,scrollY) } finally { correctingZoomPan = false }
+	}
+
+	// Scale callbacks can precede the compositor's updated scroll range.
+	// Coalesce a follow-up on the next display frame; scrolling itself is
+	// constrained immediately. No JS polling or extra zoom requests.
+	private fun queueZoomPanCheck() {
+		if (zoomPanCheckQueued || disposed || nativeZoom?.pages == null) return
+		zoomPanCheckQueued = true
+		postOnAnimation {
+			zoomPanCheckQueued = false
+			nativeZoom?.let(::constrainZoomPage)
 		}
 	}
 
@@ -445,6 +477,7 @@ internal class PublisherHtmlView(
 				cancelBrowserZoomAnimation()
 				if (!state.touchActive) {
 					state.gestureStarted = now(); state.gestureSamples = 0
+					state.panClamps = 0
 					startZoomFrameProbe()
 				}
 				state.touchActive = true
@@ -458,8 +491,9 @@ internal class PublisherHtmlView(
 		}
 		if (event.actionMasked == MotionEvent.ACTION_MOVE) state.gestureSamples += 1+event.historySize
 		super.onTouchEvent(event)
+		constrainZoomPage(state)
 		if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-			breadcrumb("HtmlReader") { "browser zoom gesture end chapter=$chapter elapsedMs=${now()-state.gestureStarted} samples=${state.gestureSamples}" }
+			breadcrumb("HtmlReader") { "browser zoom gesture end chapter=$chapter elapsedMs=${now()-state.gestureStarted} samples=${state.gestureSamples} pagePanClamps=${state.panClamps}" }
 			stopZoomFrameProbe()
 			state.touchActive = false
 			browserTouchStarted = false
@@ -766,6 +800,11 @@ internal class PublisherHtmlView(
 					revision++
 				}
 				return false
+			}
+
+			override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
+				super.onScaleChanged(view,oldScale,newScale)
+				queueZoomPanCheck()
 			}
 
 			override fun onPageFinished(view: WebView, url: String) {
@@ -2106,7 +2145,11 @@ internal class PublisherHtmlView(
 	override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
 		super.onScrollChanged(l, t, oldl, oldt)
 		if (!paged) managedSelection?.viewportChanged()
-		if (previewActive || nativeZoom != null || zoomRecoveryPosition != null) return
+		nativeZoom?.let { state ->
+			constrainZoomPage(state)
+			return
+		}
+		if (previewActive || zoomRecoveryPosition != null) return
 		if (paged && selectionPage != null) {
 			pinSelectionPage()
 			return

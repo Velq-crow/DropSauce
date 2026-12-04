@@ -123,6 +123,11 @@ internal class PublisherHtmlView(
 	private var browserTouchStarted = false
 	private var browserZoomAnimator: ValueAnimator? = null
 	private var zoomLayoutDirty = false
+	private var zoomGestureNumber = 0
+	private var zoomFrameProbe: android.view.Choreographer.FrameCallback? = null
+	private var zoomFrameCount = 0
+	private var zoomMaxFrameGap = 0L
+	private var zoomLateFrameGaps = 0
 
 	val isHtmlZoomActive: Boolean get() = nativeZoom != null || zoomRecoveryPosition != null
 	val usesBrowserZoom: Boolean get() = paged || continuous
@@ -185,6 +190,7 @@ internal class PublisherHtmlView(
 		val old = browserZoomAnimator
 		browserZoomAnimator = null
 		old?.cancel()
+		if (old != null) stopZoomFrameProbe()
 	}
 
 	// Animate discrete zoom requests on the display clock without querying JS
@@ -220,6 +226,7 @@ internal class PublisherHtmlView(
 					override fun onAnimationEnd(animation: android.animation.Animator) {
 						if (browserZoomAnimator !== animation) return
 						browserZoomAnimator = null
+						stopZoomFrameProbe()
 						if (!disposed && nativeZoom === state && generation == state.generation) {
 							scheduleZoomCheck(state,40L)
 						}
@@ -227,6 +234,7 @@ internal class PublisherHtmlView(
 				})
 			}
 			browserZoomAnimator = animation
+			startZoomFrameProbe()
 			breadcrumb("HtmlReader") { "browser zoom animation chapter=$chapter from=$start target=$target durationMs=220" }
 			animation.start()
 		}
@@ -278,7 +286,7 @@ internal class PublisherHtmlView(
 				diagnoseZoom(measured.toFloat(),0f,0f)
 				return@readVisualScale
 			}
-			if ((target == null || target <= 1f) && atUnit && (rangeRestored || !paged)) {
+			if ((target == null || target <= 1f) && atUnit && (rangeRestored || !paged || zoomLayoutDirty)) {
 				state.unitSamples++
 				if (state.unitSamples < 2) scheduleZoomCheck(state,40L)
 				else finishNativeZoom(state)
@@ -343,8 +351,8 @@ internal class PublisherHtmlView(
 		} else if (zoomLayoutDirty) {
 			zoomLayoutDirty = false
 			restorePosition = state.position.copy(layout = "")
+			zoomAction = action
 			applyStyle(state.position.fraction)
-			if (action != null) zoomAction = action
 		} else if (action != null) {
 			val ticket = revision
 			action()
@@ -390,12 +398,50 @@ internal class PublisherHtmlView(
 		return true
 	}
 
+	private fun startZoomFrameProbe() {
+		stopZoomFrameProbe(false)
+		zoomGestureNumber++
+		if (!AppLogger.isRecording) return
+		zoomFrameCount = 0
+		zoomMaxFrameGap = 0L
+		zoomLateFrameGaps = 0
+		val clock = android.view.Choreographer.getInstance()
+		val probe = object : android.view.Choreographer.FrameCallback {
+			private var previous = 0L
+			override fun doFrame(frameTimeNanos: Long) {
+				if (disposed || zoomFrameProbe !== this) return
+				if (previous != 0L) {
+					val gap = frameTimeNanos-previous
+					zoomMaxFrameGap = maxOf(zoomMaxFrameGap,gap)
+					if (gap > 25_000_000L) zoomLateFrameGaps++
+				}
+				previous = frameTimeNanos
+				zoomFrameCount++
+				clock.postFrameCallback(this)
+			}
+		}
+		zoomFrameProbe = probe
+		clock.postFrameCallback(probe)
+	}
+
+	private fun stopZoomFrameProbe(report: Boolean = true) {
+		val probe = zoomFrameProbe ?: return
+		zoomFrameProbe = null
+		android.view.Choreographer.getInstance().removeFrameCallback(probe)
+		if (report) breadcrumb("HtmlReader") {
+			"zoom ui frame clock chapter=$chapter gesture=$zoomGestureNumber callbacks=$zoomFrameCount maxGapMs=${zoomMaxFrameGap/1_000_000.0} gapsOver25ms=$zoomLateFrameGaps"
+		}
+	}
+
 	private fun browserTouch(event: MotionEvent): Boolean {
 		val state = nativeZoom ?: return true
 		when (event.actionMasked) {
 			MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
 				cancelBrowserZoomAnimation()
-				if (!state.touchActive) { state.gestureStarted = now(); state.gestureSamples = 0 }
+				if (!state.touchActive) {
+					state.gestureStarted = now(); state.gestureSamples = 0
+					startZoomFrameProbe()
+				}
 				state.touchActive = true
 				state.target = null
 				state.generation++
@@ -409,6 +455,7 @@ internal class PublisherHtmlView(
 		super.onTouchEvent(event)
 		if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
 			breadcrumb("HtmlReader") { "browser zoom gesture end chapter=$chapter elapsedMs=${now()-state.gestureStarted} samples=${state.gestureSamples}" }
+			stopZoomFrameProbe()
 			state.touchActive = false
 			browserTouchStarted = false
 			parent?.requestDisallowInterceptTouchEvent(false)
@@ -1364,7 +1411,7 @@ internal class PublisherHtmlView(
 			readVisualScale { measured ->
 				if (disposed || ticket != revision || !continuous) return@readVisualScale
 				if (PublisherZoomGeometry.isUnit(measured)) {
-					setBrowserZoomEnabled(false)
+					setBrowserZoomEnabled(usesBrowserZoom)
 					continuousZoomRecoveryVerified = true
 					scrollHostInitializing = false
 					initializeScrollHost()
@@ -1495,6 +1542,7 @@ internal class PublisherHtmlView(
 						ready = true
 						if (zoomRecoveryPosition != null) {
 							zoomRecoveryPosition = null
+							zoomLayoutDirty = false
 							continuousZoomRecoveryVerified = false
 							breadcrumb("HtmlReader") { "continuous zoom anchor restored chapter=$chapter coordinate=$coordinate" }
 						}
@@ -1737,7 +1785,7 @@ internal class PublisherHtmlView(
 						val candidate = PublisherLogicalPages.fromLayout(columns,maxScroll(),width)
 						val correctRange = PublisherZoomGeometry.rangeRestored(maxScroll(),candidate.maxOffset)
 						if (PublisherZoomGeometry.isUnit(measured) && correctRange) {
-							setBrowserZoomEnabled(false)
+							setBrowserZoomEnabled(usesBrowserZoom)
 							// If assets or a resize genuinely changed the layout on reload,
 							// restore the text anchor rather than the old numeric page.
 							if (recovering.layout == requestedLayout && logicalPages?.count != candidate.count) {
@@ -1748,6 +1796,7 @@ internal class PublisherHtmlView(
 								return@readVisualScale
 							}
 							zoomRecoveryPosition = null
+							zoomLayoutDirty = false
 							zoomRecoveryAttempts = 0
 							breadcrumb("HtmlReader") { "native zoom recovered chapter=$chapter actual=$measured pages=${candidate.count}" }
 							zoomVerified = true
@@ -2260,6 +2309,7 @@ internal class PublisherHtmlView(
 		managedSelection = null
 		stopScrollMomentum("dispose")
 		cancelBrowserZoomAnimation()
+		stopZoomFrameProbe(false)
 		zoomCheck?.let(::removeCallbacks)
 		zoomCheck = null
 		zoomAction = null

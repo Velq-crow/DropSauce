@@ -211,8 +211,8 @@ internal class PublisherHtmlView(
 			}
 			state.attempts++
 			val factor = PublisherZoomGeometry.requestFactor(state.actual,target)
-			val accepted = measured.isFinite() && measured > 0 && runCatching { zoomBy(factor) }.getOrDefault(false)
-			breadcrumb("HtmlReader") { "native zoom requested=$target actual=$measured factor=$factor accepted=$accepted attempt=${state.attempts} nativeRange=$range baseline=${state.pages.maxOffset} chapter=$chapter" }
+			val accepted = measured.isFinite() && measured > 0 && runCatching { zoomBy(factor) }.isSuccess
+			breadcrumb("HtmlReader") { "native zoom requested=$target actual=$measured factor=$factor requestCompleted=$accepted attempt=${state.attempts} nativeRange=$range baseline=${state.pages.maxOffset} chapter=$chapter" }
 			scheduleZoomCheck(state)
 		}
 	}

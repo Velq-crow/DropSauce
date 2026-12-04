@@ -1492,7 +1492,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	internal fun isHtmlZoomTouch(rawX: Float, rawY: Float, multi: Boolean): Boolean {
 		val web = publisherHtmlView ?: return false
-		if (!web.isShown || web.hasTextSelection || (!multi && !web.isHtmlZoomActive)) return false
+		if (!web.usesBrowserZoom || !web.isShown || web.hasTextSelection || (!multi && !web.isHtmlZoomActive)) return false
 		val origin = IntArray(2)
 		web.getLocationOnScreen(origin)
 		return rawX >= origin[0] && rawX < origin[0]+web.width &&

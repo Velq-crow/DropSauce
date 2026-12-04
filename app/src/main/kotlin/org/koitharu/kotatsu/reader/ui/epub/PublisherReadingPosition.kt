@@ -186,9 +186,12 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    clampPageSelection(d);
    const sel=d.defaultView.getSelection();
    if(!sel||sel.isCollapsed||!sel.rangeCount)return null;
-   const r=sel.getRangeAt(0),idx=index(d);
-   if(!idx.text.length)return null;
-   const text=sel.toString().trim();
+   return rangeValue(d,sel.getRangeAt(0));
+ }
+ function rangeValue(d,r){
+   const idx=index(d);
+   if(!idx.text.length||!r||r.collapsed)return null;
+   const text=r.toString().trim();
    if(!text||text.length>32768)return null;
    // Binary-search the indexed text instead of walking the selected DOM subtree.
    let lo=0,hi=idx.text.length;
@@ -468,6 +471,133 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    return true;
  }
  function clearSelection(d){d.defaultView.getSelection()?.removeAllRanges();}
+ // App-owned selection: no native Chromium selection or popup handles.
+ const managed=new WeakMap();
+ function managedClear(d,id){
+   const state=managed.get(d);
+   if(!state||id!=null&&state.id!==id)return false;
+   d.defaultView.CSS?.highlights?.delete('dropsauce-active-selection');
+   managed.delete(d);return true;
+ }
+ function managedBounds(d,page){
+   const width=d.documentElement.clientWidth||d.defaultView.innerWidth;
+   if(page>=0)return pageBounds(d,page,width);
+   const idx=index(d),first=character(idx,0),last=character(idx,idx.text.length-1);
+   if(!first||!last)return null;
+   const r=d.createRange();r.setStart(first.node,first.offset);r.setEnd(last.node,last.offset+1);return r;
+ }
+ function visibleManagedBounds(d,state,top,height){
+   if(state.page>=0)return state.bounds;
+   const idx=index(d),range=d.createRange();
+   let lo=0,hi=idx.text.length;
+   while(lo<hi){
+     const m=(lo+hi)>>>1,c=character(idx,m),b=caretRect(d,c.node,c.offset);
+     if(!b||b.bottom<=top-24)lo=m+1;else hi=m;
+   }
+   const first=lo;hi=idx.text.length;
+   while(lo<hi){
+     const m=(lo+hi)>>>1,c=character(idx,m),b=caretRect(d,c.node,c.offset);
+     if(b&&b.top>=top+height+24)hi=m;else lo=m+1;
+   }
+   if(first>=lo)return null;
+   const a=character(idx,first),b=character(idx,lo-1);
+   if(!a||!b)return null;
+   range.setStart(a.node,a.offset);range.setEnd(b.node,b.offset+1);return range;
+ }
+ function managedCaret(d,state,x,y,top,height){
+   const w=d.defaultView,key=[w.scrollX,w.scrollY,top,height].join(':');
+   if(!state.hit||state.hit.key!==key){
+     const bounds=visibleManagedBounds(d,state,top,height);
+     if(!bounds)return null;
+     state.hit={key,bounds,lines:null};
+   }
+   return nearestCaret(d,x,y,state.hit);
+ }
+ function handleGeometry(d,idx,k,end){
+   const c=character(idx,k);
+   if(!c)return null;
+   const r=caretRect(d,c.node,c.offset);
+   if(!r)return null;
+   const rtl=d.defaultView.getComputedStyle(c.node.parentElement).direction==='rtl';
+   return {x:(end!==rtl)?r.right:r.left,top:r.top,bottom:r.bottom,rtl};
+ }
+ function managedState(d,id){
+   const state=managed.get(d);
+   if(!state||state.id!==id)return null;
+   const value=rangeValue(d,state.range);
+   if(!value)return null;
+   const idx=index(d),a=handleGeometry(d,idx,value.start.anchor,false),b=handleGeometry(d,idx,value.end.anchor,true);
+   if(!a||!b)return null;
+   const rect=state.range.getBoundingClientRect();
+   return {...value,handles:{start:a,end:b},bounds:{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom}};
+ }
+ function setManagedRange(d,state,a,b){
+   const ak=boundaryIndex(d,a),bk=boundaryIndex(d,b);
+   if(ak===bk)return managedState(d,state.id);
+   const first=ak<bk?a:b,last=ak<bk?b:a;
+   if(state.bounds.comparePoint(...first)!==0||state.bounds.comparePoint(...last)!==0)return managedState(d,state.id);
+   const range=d.createRange();range.setStart(...first);range.setEnd(...last);
+   if(!rangeValue(d,range))return managedState(d,state.id);
+   state.range=range;
+   d.defaultView.CSS.highlights.set('dropsauce-active-selection',new d.defaultView.Highlight(range));
+   return managedState(d,state.id);
+ }
+ function beginManaged(d,id,x,y,page,top,height){
+   const w=d.defaultView;
+   if(!w.CSS?.highlights||typeof w.Highlight!=='function')return null;
+   const hit=d.caretRangeFromPoint?.(x,y);
+   if(!hit||hit.startContainer.nodeType!==3)return null;
+   const idx=index(d),item=idx.byNode.get(hit.startContainer);
+   if(!item)return null;
+   const node=hit.startContainer,offset=Math.min(node.length-1,hit.startOffset),raw=node.nodeValue;
+   const rect=caretRect(d,node,offset);
+   if(!rect||x<rect.left-12||x>rect.right+12||y<rect.top-6||y>rect.bottom+6)return null;
+   let a=offset,b=offset+1;
+   if(typeof Intl.Segmenter==='function'){
+     const segments=new Intl.Segmenter(undefined,{granularity:'word'}).segment(raw);
+     const part=segments.containing(offset);
+     if(part?.isWordLike){a=part.index;b=a+part.segment.length;}
+     else{
+       const glyph=new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(raw).containing(offset);
+       if(glyph){a=glyph.index;b=a+glyph.segment.length;}
+     }
+   }else{
+     while(a>0&&!/\s/.test(raw[a-1]))a--;
+     while(b<raw.length&&!/\s/.test(raw[b]))b++;
+   }
+   const bounds=managedBounds(d,page);
+   if(!bounds)return null;
+   const start=bounds.comparePoint(node,a)<0?[bounds.startContainer,bounds.startOffset]:[node,a];
+   const end=bounds.comparePoint(node,b)>0?[bounds.endContainer,bounds.endOffset]:[node,b];
+   const range=d.createRange();range.setStart(...start);range.setEnd(...end);
+   if(!rangeValue(d,range))return null;
+   managedClear(d,null);clearSelection(d);unlockPage(d);
+   const state={id,page,bounds,range,hit:null,drag:null};
+   managed.set(d,state);
+   return setManagedRange(d,state,start,end);
+ }
+ function dragManaged(d,id,side,x,y,top,height){
+   const state=managed.get(d);
+   if(!state||state.id!==id)return null;
+   if(!state.drag||state.drag.side!==side){
+     const r=state.range;
+     state.drag={side,fixed:side===1?[r.endContainer,r.endOffset]:[r.startContainer,r.startOffset]};
+   }
+   const point=managedCaret(d,state,x,y,top,height);
+   return point?setManagedRange(d,state,point,state.drag.fixed):managedState(d,id);
+ }
+ function endManagedDrag(d,id){
+   const state=managed.get(d);
+   if(state?.id===id){state.drag=null;return managedState(d,id);}
+   return null;
+ }
+ function allManaged(d,id){
+   const state=managed.get(d);
+   if(!state||state.id!==id)return null;
+   state.drag=null;
+   return setManagedRange(d,state,[state.bounds.startContainer,state.bounds.startOffset],[state.bounds.endContainer,state.bounds.endOffset]);
+ }
+
  // CSS Custom Highlight ranges paint without changing text nodes, line breaks,
  // iframe measurements or the persistent reading-position index.
  function decorate(d,bookmarks,spoken){
@@ -507,6 +637,6 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    if(rect.top>=y&&rect.bottom<=y+height)return null;
    return {y:Math.max(0,rect.top+d.defaultView.scrollY-height/3)};
  }
- return {capture,locate,pages,invalidate,invalidateGeometry,selection,point,clearSelection,decorate,follow,followAnchor,lockPage,unlockPage,selectionDiagnostics};
+ return {capture,locate,pages,invalidate,invalidateGeometry,selection,point,clearSelection,decorate,follow,followAnchor,beginManaged,dragManaged,endManagedDrag,managedState,managedClear,allManaged,lockPage,unlockPage,selectionDiagnostics};
 })()
 """

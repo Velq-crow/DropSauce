@@ -29,7 +29,7 @@ internal class PublisherWarmPool(
 		if (clearing || !web.canPrepareNeighbours || animator != null || request != null) return
 		val currentChapter = web.chapter
 		val targets = listOfNotNull(web.adjacentChapter(1)?.let { it to 0.0 }, web.adjacentChapter(-1)?.let { it to 1.0 })
-		if (targets.all { (index, fraction) -> views[index]?.preparedFor(web, index, fraction) == true }) return
+		if (targets.all { (index, fraction) -> views[index]?.let { it.chapterLoadFailed || it.preparedFor(web, index, fraction) } == true }) return
 		if (views.values.any { it.chapter in targets.map { target -> target.first } && !it.hasStablePosition && !it.chapterLoadFailed }) return
 		val task = Runnable {
 			request = null
@@ -37,7 +37,15 @@ internal class PublisherWarmPool(
 			val keep = targets.map { it.first }.toSet()
 			for (index in views.keys.toList()) if (index !in keep) views.remove(index)?.dispose(clearRemote = false)
 			for ((index, fraction) in targets) {
-				if (views.containsKey(index)) continue
+				val existing = views[index]
+				if (existing != null) {
+					if (existing.chapterLoadFailed || !existing.hasStablePosition || existing.preparedFor(web, index, fraction)) continue
+					if (existing.matchesPreparedLayout(web)) {
+						existing.seek(fraction)
+						continue
+					}
+					views.remove(index)?.dispose(clearRemote = false)
+				}
 				val standby = create()
 				standby.warmStandby = true
 				standby.translationZ = -1f
@@ -116,6 +124,21 @@ internal class PublisherWarmPool(
 	}
 
 	fun finishAnimation() { animator?.end() }
+
+	// Reuse the attached documents for info-bar/inset changes. Their own size
+	// callbacks will repaginate them; handoff requires a completed matching layout.
+	fun resize(topMargin: Int) {
+		finishAnimation()
+		request?.let(host::removeCallbacks)
+		request = null
+		for (view in views.values) {
+			val params = view.layoutParams as? FrameLayout.LayoutParams ?: continue
+			if (params.topMargin == topMargin) continue
+			params.topMargin = topMargin
+			view.layoutParams = params
+		}
+		breadcrumb("HtmlReader") { "warm chapter resize retained=${views.size} margin=$topMargin" }
+	}
 
 	fun clear() {
 		clearing = true

@@ -74,6 +74,7 @@ internal class PublisherHtmlView(
 	private var singleAnchorQueued = false
 	private var singleCssWidth = 0.0
 	private var initialRestore = true
+	private var initialRevealRequest: Pair<Int, Int>? = null
 	private val startupCover = android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE)
 	private fun layoutKey() = "${width}x${height}:${resources.displayMetrics.density}:${css.hashCode()}:$bionic:$rtl"
 	private var snapshotQueued = false
@@ -1532,6 +1533,16 @@ internal class PublisherHtmlView(
 				}
 				val result = runCatching { JSONObject(json) }.getOrNull()
 				val index = result?.optInt("chapter", -1) ?: -1
+				// JS may have restored the anchor while Android still draws at scrollY=0.
+				// Reuse the normal pending-seek reconciliation before reporting readiness.
+				if (initialRestore && scrollSeekPending && index == visibleChapter && result?.optBoolean("ready") == true) {
+					val wanted = result.optDouble("origin") + result.optDouble("coordinate")
+					val viewport = result.optDouble("viewportWidth")
+					if (wanted.isFinite() && viewport > 0 && width > 0 &&
+						abs(scrollY - wanted * width / viewport) > 2) {
+						result.put("ready", false).put("wanted", wanted)
+					}
+				}
 				if (scrollSeekPending && (snapshotRetries == 0 || snapshotRetries % 20 == 0) && result?.optBoolean("ready") != true) {
 					breadcrumb("HtmlReader") {
 						"restore pending retries=$snapshotRetries chapter=$chapter targetFraction=$pending " +
@@ -1608,7 +1619,18 @@ internal class PublisherHtmlView(
 								}
 							}
 						}
-						revealInitialPosition()
+						if (initialRestore && initialRevealRequest != (ticket to seekTicket)) {
+							initialRevealRequest = ticket to seekTicket
+							fun reveal() {
+								if (ticket == revision && seekTicket == scrollSeekGeneration && !scrollSeekPending) revealInitialPosition()
+							}
+							postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
+								override fun onComplete(requestId: Long) = reveal()
+							})
+							// Match the paged reader's fallback for deferred visual callbacks.
+							postDelayed({ reveal() }, 200L)
+							invalidate()
+						}
 						paintTextDecorations()
 						onProgress()
 					}

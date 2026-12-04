@@ -86,6 +86,39 @@ class ReaderBrowserTests(unittest.TestCase):
         self.assertEqual(self.page.locator("p").first.inner_text(), "See term².")
         self.assertEqual(self.page.locator('a[href="#note4"]').inner_text(), "[NOTE 4]")
 
+    def test_reopen_across_chapter_boundary_waits_for_visible_neighbour(self):
+        host = script("PublisherScrollDocument.kt", "PUBLISHER_SCROLL_SCRIPT")
+        for name, file in (
+            ("PUBLISHER_TEXT_POSITION_SCRIPT", "PublisherReadingPosition.kt"),
+            ("PUBLISHER_COMMENT_FOOTER_SCRIPT", "PublisherCommentFooter.kt"),
+            ("PUBLISHER_READING_ENHANCEMENTS_SCRIPT", "PublisherReadingEnhancements.kt"),
+        ):
+            host = host.replace("${" + name + "}", script(file, name))
+        chapter = "<!doctype html><body>" + "<p>A line of text.</p>" * 60 + "</body>"
+        waiting = []
+
+        def serve(route):
+            if route.request.url.endswith("/next"):
+                waiting.append(route)
+            else:
+                route.fulfill(content_type="text/html", body=chapter if route.request.url.endswith("/first")
+                              else "<!doctype html><body></body>")
+
+        self.page.route("https://reader.test/**", serve)
+        self.page.goto("https://reader.test/host")
+        self.evaluate(host)
+        self.evaluate("""dsReader.init(['https://reader.test/first','https://reader.test/next'],
+                       ['',''],0,.97,'body{margin:0}','#fff',false)""")
+        self.page.wait_for_function("""()=>{const p=dsReader.snapshot();
+            return !p.ready && document.querySelectorAll('iframe').length===2}""")
+        self.assertFalse(self.evaluate("dsReader.snapshot().ready"))
+        waiting[0].fulfill(content_type="text/html", body=chapter)
+        self.page.wait_for_function("dsReader.snapshot().ready")
+        first_visible = self.evaluate("dsReader.snapshot(true,true)")
+        self.assertEqual(first_visible["chapter"], 0)
+        self.assertTrue(first_visible["debug"]["nextReady"])
+        self.assertAlmostEqual(first_visible["fraction"], .97, places=2)
+
     def test_selection_inside_page_and_multiline(self):
         result = self.evaluate("""() => {
             const a=document.querySelectorAll('p'),s=getSelection();

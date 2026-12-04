@@ -399,6 +399,22 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
      t.verifiedHeight=f.offsetHeight;t.verifiedCoordinate=coordinate;
      if(t.verified<2)return false;
    }
+   if(starting){
+     // The saved chapter can be correctly positioned over temporary blank tail
+     // padding. Load just enough following content to paint this first screen.
+     let remaining=coordinate+window.innerHeight-f.offsetHeight;
+     for(let i=t.index+1;remaining>1&&i<urls.length&&i<=t.index+6;i++){
+       create(i);
+       const next=frames.get(i);
+       if(!next?._ready||!next._measurement){
+         // A slow neighbouring document must not block reading the saved one.
+         t.neighbourSince??=performance.now();
+         if(performance.now()-t.neighbourSince<1000)return false;
+         break;
+       }
+       remaining-=next.offsetHeight;
+     }
+   }
    diagnosticRestore={chapter:t.index,requestedFraction:t.fraction,requestedAnchor:t.position?.anchor??-1,wanted:coordinate,actual:window.scrollY-top(f),height:f.offsetHeight};
    target=null;
    if(starting){starting=false;initialBufferPending=true;}

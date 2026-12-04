@@ -93,6 +93,11 @@ internal class PublisherHtmlView(
 	private var pending = 0.0
 	private var revision = 0
 	private var css = ""
+	private var styleRequest: Runnable? = null
+	private var styleRequestCount = 0
+	private var styleRequestedAt = 0L
+	private var chapterOpenedAt = 0L
+	private fun now() = android.os.SystemClock.uptimeMillis()
 	private var bionic = false
 	private var paged = false
 	private var rtl = false
@@ -414,6 +419,7 @@ internal class PublisherHtmlView(
 		selectionMode?.finish()
 		sliderJumpPending = false
 		val target = position.coerceIn(0.0, 1.0)
+		chapterOpenedAt = now()
 		breadcrumb("HtmlReader") {
 			"open mode=$diagnosticMode chapter=${originalIndices.getOrNull(index)} visible=$index " +
 				"fraction=$target anchor=${saved?.anchor} coordinate=${saved?.coordinate} " +
@@ -458,7 +464,35 @@ internal class PublisherHtmlView(
 		loadUrl(urls[index].toString())
 	}
 
-	fun configure(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean) {
+	// Coalesce typography requests like the native reader. Keep the existing
+	// document and its reading anchor valid until the latest request commits.
+	fun configure(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean,
+		debounce: Boolean = false) {
+		styleRequest?.let(::removeCallbacks)
+		styleRequest = null
+		if (style == css && paged == paginated && rtl == rightToLeft && bionic == boldPrefixes &&
+			background == scrollBackground) {
+			styleRequestCount = 0
+			return
+		}
+		if (debounce && documentReady && ready && paged == paginated && rtl == rightToLeft && bionic == boldPrefixes) {
+			if (styleRequestCount == 0) styleRequestedAt = now()
+			styleRequestCount++
+			val task = Runnable {
+				styleRequest = null
+				breadcrumb("HtmlReader") { "style commit requests=$styleRequestCount waitMs=${now()-styleRequestedAt} chapter=$chapter mode=$diagnosticMode" }
+				styleRequestCount = 0
+				applyConfiguration(style, background, paginated, rightToLeft, boldPrefixes)
+			}
+			styleRequest = task
+			postDelayed(task, 180L)
+			return
+		}
+		styleRequestCount = 0
+		applyConfiguration(style, background, paginated, rightToLeft, boldPrefixes)
+	}
+
+	private fun applyConfiguration(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean) {
 		val old = fraction
 		val oldPosition = precisePosition()
 		val oldContinuous = continuous
@@ -744,6 +778,7 @@ internal class PublisherHtmlView(
 		scrollRestoreFailed = false
 		pending = position
 		val ticket = ++revision
+		val layoutStarted = now()
 		val styleText = JSONObject.quote(css)
 		val titleText = JSONObject.quote(chapterTitles.getOrNull(visibleChapter).orEmpty())
 		val pageEndScript = PUBLISHER_PAGE_END_SCRIPT
@@ -755,13 +790,15 @@ internal class PublisherHtmlView(
 		pageAnchors = emptyList()
 		val script = """
 			(function(){
-				const ns='http://www.w3.org/1999/xhtml';
+				const started=performance.now(),ns='http://www.w3.org/1999/xhtml';
 				let s=document.getElementById('__dropsauce_style');
 				if(!s){s=document.createElementNS(ns,'style');s.id='__dropsauce_style';
 					(document.head||document.documentElement).appendChild(s);}
-				s.textContent=$styleText;
+				if(s.textContent!==$styleText)s.textContent=$styleText;
 				const body=document.body;
 				if(!body)return;
+				const structural=window.__dsStructure!==($titleText+':'+$bionic);
+				if(structural){
 				${PUBLISHER_COMMENT_FOOTER_SCRIPT}(body);
 				${PUBLISHER_READING_ENHANCEMENTS_SCRIPT}(body,$titleText);
 				const existing=body.querySelectorAll('b[data-dropsauce-bionic]');
@@ -790,10 +827,15 @@ internal class PublisherHtmlView(
 						if(changed){f.append(document.createTextNode(t.slice(last)));n.replaceWith(f);}
 					}
 				}
+				window.__dsStructure=$titleText+':'+$bionic;
+				}
+				const prepared=performance.now();
 				const count=$pageEndScript($paged,$width,$height);
+				const laidOut=performance.now();
 				const pageWidth=document.documentElement.clientWidth||window.innerWidth;
-				const p=$PUBLISHER_TEXT_POSITION_SCRIPT;
+				const p=window.__dsTextPosition||($PUBLISHER_TEXT_POSITION_SCRIPT);
 				window.__dsTextPosition=p;
+				if(structural)p.invalidate(document);else p.invalidateGeometry(document);
 				const result={};
 				const saved=$savedJson;
 				if(saved&&!saved.exact&&saved.anchor>=0){
@@ -802,12 +844,14 @@ internal class PublisherHtmlView(
 				}
 				if($paged&&count!==$cachedCount)result.anchors=p.pages(document,pageWidth,count);
 				result.count=count;
+				result.timing={structure:prepared-started,layout:laidOut-prepared,anchors:performance.now()-laidOut,structural,cache:count===$cachedCount};
 				return result;
 			})()
 		""".trimIndent()
 		evaluateJavascript(script) { json ->
 			if (disposed || revision != ticket) return@evaluateJavascript
 			val anchorTarget = runCatching { JSONObject(json) }.getOrNull()
+			breadcrumb("HtmlReader") { "layout result chapter=$chapter mode=$diagnosticMode elapsedMs=${now()-layoutStarted} count=${anchorTarget?.optInt("count")} timings=${anchorTarget?.optJSONObject("timing")}" }
 			val anchors = anchorTarget?.optJSONArray("anchors")
 			pageAnchors = if (anchors == null) cachedAnchors?.takeIf { it.size == anchorTarget?.optInt("count", -1) }.orEmpty()
 			else List(anchors.length()) { i ->
@@ -825,6 +869,7 @@ internal class PublisherHtmlView(
 				if (completed || disposed || revision != ticket) return
 				completed = true
 				ready = true
+				breadcrumb("HtmlReader") { "paged ready chapter=$chapter layoutMs=${now()-layoutStarted} openMs=${now()-chapterOpenedAt} pages=$pageCount" }
 				val page = if (savedPosition?.paged == true && savedPosition.layout == layoutKey()) savedPosition.coordinate.roundToInt()
 				else anchorTarget?.optInt("page", -1)?.takeIf { it >= 0 }
 					?: savedPosition?.takeIf { it.paged && it.coordinate >= 0 }?.coordinate?.roundToInt()
@@ -937,6 +982,7 @@ internal class PublisherHtmlView(
 		val ticket = revision
 		fun reveal() {
 			if (!disposed && ready && paged && ticket == revision && chapterTransition === transition) {
+				breadcrumb("HtmlReader") { "chapter reveal chapter=$chapter elapsedMs=${now()-chapterOpenedAt} page=$pageIndex" }
 				transition.reveal()
 			}
 		}
@@ -1225,6 +1271,8 @@ internal class PublisherHtmlView(
 	}
 
 	fun dispose() {
+		styleRequest?.let(::removeCallbacks)
+		styleRequest = null
 		selectionMode?.finish()
 		selectionMode = null
 		selectionPage = null

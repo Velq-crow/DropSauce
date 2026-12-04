@@ -2220,6 +2220,7 @@ internal class PublisherHtmlView(
 	}
 
 	override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+		if (!hasWindowFocus) managedSelection?.dismissMagnifier()
 		if (!hasWindowFocus && !disposed && continuous) stopScrollMomentum("window focus lost")
 		super.onWindowFocusChanged(hasWindowFocus)
 	}

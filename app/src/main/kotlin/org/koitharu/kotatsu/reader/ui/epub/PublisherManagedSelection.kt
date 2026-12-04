@@ -7,6 +7,8 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.os.Build
+import android.widget.Magnifier
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
@@ -65,6 +67,28 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 	private var scrollUpper = 0
 	private var lastFinger: Drag? = null
 	private var edgeScrollPosted = false
+	private var magnifier: Magnifier? = null
+	private val refreshMagnifier = Runnable {
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) magnifier?.update()
+	}
+
+	@Suppress("DEPRECATION")
+	private fun showMagnifier(point: Drag) {
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !web.isAttachedToWindow || !web.hasWindowFocus()) return
+		val lens = magnifier ?: Magnifier(web).also { magnifier = it }
+		lens.show(
+			(point.x - biasX).coerceIn(0f, web.width.toFloat()),
+			(point.y - biasY).coerceIn(0f, web.height.toFloat()),
+		)
+	}
+
+	fun dismissMagnifier() {
+		web.removeCallbacks(refreshMagnifier)
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+			magnifier?.dismiss()
+			magnifier = null
+		}
+	}
 	private val edgeScroll = object : Runnable {
 		override fun run() {
 			edgeScrollPosted = false
@@ -94,7 +118,8 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		}
 	}
 
-	private fun stopEdgeScroll() {
+	private fun stopDragFeedback() {
+		dismissMagnifier()
 		web.removeCallbacks(edgeScroll)
 		edgeScrollPosted = false
 	}
@@ -178,6 +203,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 				// to the line beneath a handle drawn below its character.
 				biasX = point.x-c.anchor.x
 				biasY = point.y-(c.anchor.top+c.anchor.bottom)/2f
+				showMagnifier(point)
 				mode?.hide(3000L)
 				web.parent?.requestDisallowInterceptTouchEvent(true)
 				return true
@@ -194,6 +220,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 				}
 				if (queued != null || inFlight) coalesced++
 				lastFinger = point
+				showMagnifier(point)
 				invalidateSelf()
 				queued = Drag(point.x-biasX,point.y-biasY)
 				drain()
@@ -205,7 +232,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 				if (side == 0) return false
 				if (dragPointer == event.getPointerId(event.actionIndex)) {
 					releasePending = true
-					stopEdgeScroll()
+					stopDragFeedback()
 					dragPointer = -1
 					if (!pending && !inFlight && queued == null) finishDrag() else drain()
 				}
@@ -218,7 +245,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 					if (point != lastFinger) queued = Drag(point.x - biasX, point.y - biasY)
 				}
 				releasePending = true
-				stopEdgeScroll()
+				stopDragFeedback()
 				initialFinger = null
 				dragPointer = -1
 				if (event.actionMasked == MotionEvent.ACTION_CANCEL) queued = null
@@ -241,6 +268,11 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 			if (ticket != id) return@managedSelectionQuery
 			inFlight = false
 			if (value != null) accept(value)
+			// At the edge the content can scroll while the finger stays still.
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && magnifier != null) {
+				web.removeCallbacks(refreshMagnifier)
+				web.postOnAnimation(refreshMagnifier)
+			}
 			if (queued != null) drain() else if (releasePending) finishDrag()
 		}
 	}
@@ -250,7 +282,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		side = 0
 		lastFinger = null
 		invalidateSelf()
-		stopEdgeScroll()
+		stopDragFeedback()
 		releasePending = false
 		initialFinger = null
 		dragPointer = -1
@@ -418,7 +450,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		val previous = id++
 		ending = true
 		lastFinger = null
-		stopEdgeScroll()
+		stopDragFeedback()
 		pending = false
 		inFlight = false
 		side = 0

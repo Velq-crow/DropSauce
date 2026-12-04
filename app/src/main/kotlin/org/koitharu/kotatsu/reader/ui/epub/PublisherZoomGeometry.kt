@@ -38,10 +38,11 @@ internal object PublisherZoomGeometry {
 
 	// Deliberately overshoot below the viewport's minimum so Chromium clamps
 	// to exactly one instead of accumulating native-scale rounding error.
-	fun requestFactor(scale: Double, target: Float): Float =
-		if (target <= MIN) 0.5f
-		else (target.coerceIn(MIN, MAX) / scale.takeIf { it.isFinite() && it > 0 } .let { it ?: 1.0 })
-			.toFloat().coerceIn(0.01f, 100f)
+	fun requestFactor(scale: Double, target: Float): Float {
+		if (target <= MIN) return 0.5f
+		val actual = scale.takeIf { it.isFinite() && it > 0 } ?: 1.0
+		return (target.coerceIn(MIN, MAX) / actual).toFloat().coerceIn(0.01f, 100f)
+	}
 
 	fun panOffset(base: Int, actualScale: Double, translation: Float, target: Float, maximum: Int): Int {
 		val scale = actualScale.takeIf { it.isFinite() && it > 0 } ?: 1.0

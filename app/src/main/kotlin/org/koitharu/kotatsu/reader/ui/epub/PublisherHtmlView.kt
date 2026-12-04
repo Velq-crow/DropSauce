@@ -87,7 +87,7 @@ internal class PublisherHtmlView(
 		urls.getOrNull(visibleChapter)?.let(epubResources::remoteChapterEntry)?.let { remote?.failed(it) } == true
 	var scrollRestoreFailed = false
 		private set
-	val hasStablePosition: Boolean get() = ready && !disposed && !sliderJumpPending && visibleChapter in urls.indices && !chapterLoadFailed
+	val hasStablePosition: Boolean get() = ready && !disposed && !previewActive && !sliderJumpPending && visibleChapter in urls.indices && !chapterLoadFailed
 	private var ready = false
 	private var documentReady = false
 	private var disposed = false
@@ -96,6 +96,12 @@ internal class PublisherHtmlView(
 	private var css = ""
 	private var styleRequest: Runnable? = null
 	private var styleRequestCount = 0
+	private var previewAnchor: PublisherReadingPosition? = null
+	private var previewActive = false
+	private var previewCss: String? = null
+	private var previewQueued = false
+	private var previewInFlight = false
+	private var previewGeneration = 0
 	private var styleRequestedAt = 0L
 	private var chapterOpenedAt = 0L
 	private val prefetchExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -476,6 +482,7 @@ internal class PublisherHtmlView(
 
 	private fun openVisible(index: Int, position: Double, animateBoundary: Boolean = false, saved: PublisherReadingPosition? = null) {
 		if (disposed || index !in urls.indices) return
+		styleRequest?.let { removeCallbacks(it); it.run() }
 		selectionMode?.finish()
 		speechRequest = null
 		speechQuery++
@@ -534,13 +541,21 @@ internal class PublisherHtmlView(
 		debounce: Boolean = false) {
 		styleRequest?.let(::removeCallbacks)
 		styleRequest = null
-		if (style == css && paged == paginated && rtl == rightToLeft && bionic == boldPrefixes &&
+		if (!previewActive && style == css && paged == paginated && rtl == rightToLeft && bionic == boldPrefixes &&
 			background == scrollBackground) {
 			styleRequestCount = 0
 			return
 		}
 		if (debounce && documentReady && ready && paged == paginated && rtl == rightToLeft && bionic == boldPrefixes) {
 			if (styleRequestCount == 0) styleRequestedAt = now()
+			if (!previewActive) {
+				selectionMode?.finish()
+				previewAnchor = precisePosition()
+				previewActive = true
+				cancelPageAnimation()
+			}
+			previewCss = style
+			queueStylePreview()
 			styleRequestCount++
 			val task = Runnable {
 				styleRequest = null
@@ -556,15 +571,66 @@ internal class PublisherHtmlView(
 		applyConfiguration(style, background, paginated, rightToLeft, boldPrefixes)
 	}
 
+	/** Latest-value preview, without calculating the whole chapter anchor list. */
+	private fun queueStylePreview() {
+		if (!previewActive || previewQueued || previewInFlight || disposed) return
+		previewQueued = true
+		val ticket = previewGeneration
+		postDelayed({
+			previewQueued = false
+			if (!previewActive || disposed || ticket != previewGeneration || previewInFlight) return@postDelayed
+			val style = previewCss ?: return@postDelayed
+			previewCss = null
+			previewInFlight = true
+			val started = now()
+			val saved = previewAnchor
+			val cssJson = JSONObject.quote(style)
+			val script = if (continuous) {
+				"window.dsReader?.style($cssJson,${JSONObject.quote(colorCss(scrollBackground))},$bionic)"
+			} else {
+				val anchor = saved?.anchor ?: -1
+				val quote = JSONObject.quote(saved?.quote.orEmpty())
+				"""
+				(function(){
+				 const s=document.getElementById('__dropsauce_style'),p=window.__dsTextPosition;
+				 if(!s||!p)return null;
+				 s.textContent=$cssJson;
+				 const count=$PUBLISHER_PAGE_END_SCRIPT($paged,$width,$height);
+				 p.invalidateGeometry(document);
+				 const point=$anchor>=0?p.locate(document,$anchor,$quote):null;
+				 const w=document.documentElement.clientWidth||innerWidth;
+				 if($paged){
+				   const page=point?Math.floor((point.x+scrollX+1)/w):Math.round(${saved?.fraction ?: pending}*Math.max(0,count-1));
+				   scrollTo(Math.max(0,page*w),0);
+				 }else if(point)scrollTo(0,Math.max(0,point.y+scrollY-${saved?.inset ?: 0.0}));
+				 return {count};
+				})()
+				""".trimIndent()
+			}
+			evaluateJavascript(script) {
+				previewInFlight = false
+				if (!disposed && previewActive && ticket == previewGeneration) {
+					breadcrumb("HtmlReader") { "style preview chapter=$chapter elapsedMs=${now()-started}" }
+					queueStylePreview()
+				}
+			}
+		}, 32L)
+	}
+
 	private fun applyConfiguration(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean) {
-		val old = fraction
-		val oldPosition = precisePosition()
+		val wasPreview = previewActive
+		val oldPosition = previewAnchor ?: precisePosition()
+		val old = oldPosition?.fraction ?: fraction
+		previewActive = false
+		previewAnchor = null
+		previewCss = null
+		previewGeneration++
 		val oldContinuous = continuous
 		val oldChapter = visibleChapter
 		setBackgroundColor(background)
 		if (initialRestore) startupCover.color = background
 		scrollBackground = background
-		val changed = css != style || paged != paginated || rtl != rightToLeft || bionic != boldPrefixes
+		val changed = wasPreview || css != style || paged != paginated || rtl != rightToLeft || bionic != boldPrefixes
 		if (changed) {
 			selectionMode?.finish()
 			sliderJumpPending = false
@@ -809,6 +875,7 @@ internal class PublisherHtmlView(
 
 	/** Current precise location; use synchronous page/scroll coordinates even if a JS callback is pending. */
 	fun precisePosition(): PublisherReadingPosition? {
+		if (previewActive) return previewAnchor ?: restorePosition
 		if (!ready || disposed) return restorePosition
 		if (visibleChapter !in urls.indices) return null
 		val cached = capturedPosition?.takeIf { capturedChapter == visibleChapter && it.layout == layoutKey() && it.paged == paged }
@@ -1129,7 +1196,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun seek(position: Double, animate: Boolean = false) {
-		if (continuous && (!ready || scrollSeekPending)) return
+		if (previewActive || continuous && (!ready || scrollSeekPending)) return
 		selectionMode?.finish()
 		restorePosition = null
 		pending = position.coerceIn(0.0, 1.0)
@@ -1220,6 +1287,7 @@ internal class PublisherHtmlView(
 
 	override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
 		super.onScrollChanged(l, t, oldl, oldt)
+		if (previewActive) return
 		if (paged && selectionPage != null) {
 			pinSelectionPage()
 			return
@@ -1241,7 +1309,7 @@ internal class PublisherHtmlView(
 	// Links within a chapter can scroll Chromium directly to an anchor. Snap that
 	// movement back to a complete page too, without treating animation frames as progress.
 	private fun reconcilePage() {
-		if (hasTextSelection || pageReconcileQueued || chapterTransition != null || scrollX == pageOffset(settledPage)) return
+		if (previewActive || hasTextSelection || pageReconcileQueued || chapterTransition != null || scrollX == pageOffset(settledPage)) return
 		pageReconcileQueued = true
 		val ticket = revision
 		postDelayed({
@@ -1399,6 +1467,8 @@ internal class PublisherHtmlView(
 	fun dispose() {
 		styleRequest?.let(::removeCallbacks)
 		styleRequest = null
+		previewActive = false
+		previewGeneration++
 		prefetchRequest?.let(::removeCallbacks)
 		prefetchGeneration++
 		prefetchTask?.cancel(true)

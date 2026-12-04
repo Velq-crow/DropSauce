@@ -237,26 +237,96 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    bounds.setStart(first.node,first.offset);bounds.setEnd(last.node,last.offset);
    return bounds;
  }
+ // Selection handles may be Android popup windows, so pointer coordinates
+ // are not always delivered to the DOM. Use geometry when they are available;
+ // otherwise reject a sudden leap to a page edge from a distant previous line.
+ function caretRect(d,node,offset){
+   if(!node||node.nodeType!==3||!node.length)return null;
+   const r=d.createRange(),k=Math.max(0,Math.min(node.length-1,offset));
+   r.setStart(node,k);r.setEnd(node,k+1);
+   const b=r.getBoundingClientRect();
+   return b.height>0?b:null;
+ }
+ function nearestCaret(d,x,y,limits){
+   const w=d.defaultView.innerWidth,idx=index(d);
+   if(!w||!d.caretRangeFromPoint)return null;
+   let best=null,score=Infinity;
+   // Probe the same line rather than letting a margin click resolve to the
+   // beginning of an unrelated paragraph. Bound the number of hit tests.
+   for(const px of [x,4,w-4,w*.1,w*.25,w*.5,w*.75,w*.9]){
+     const r=d.caretRangeFromPoint(Math.max(1,Math.min(w-1,px)),y);
+     const item=r&&idx.byNode.get(r.startContainer);
+     if(!item)continue;
+     const k=Math.min(item.offsets.length-1,lowerBound(item.offsets,r.startOffset));
+     const b=rectAt(d.createRange(),item,k);
+     if(b.height<=0||y<b.top-3||y>b.bottom+3)continue;
+     const offset=x>(b.left+b.right)/2?item.offsets[k]+1:item.offsets[k];
+     if(limits.comparePoint(item.node,offset)!==0)continue;
+     const distance=Math.min(Math.abs(x-b.left),Math.abs(x-b.right));
+     if(distance<score){score=distance;best=[item.node,offset];}
+   }
+   return best;
+ }
+ function rememberSelection(lock,sel){
+   const r=sel.getRangeAt(0);
+   lock.previous={a:[r.startContainer,r.startOffset],b:[r.endContainer,r.endOffset]};
+ }
+ function samePoint(a,b){return a&&b&&a[0]===b[0]&&a[1]===b[1];}
  function clampPageSelection(d){
    const lock=pageLocks.get(d),sel=d.defaultView.getSelection();
    if(!lock||lock.updating||!sel||sel.isCollapsed||!sel.rangeCount)return;
    const limits=lock.bounds,r=sel.getRangeAt(0);
-   // Compare collapsed endpoints using comparePoint, which also handles
-   // text spanning multiple elements and paragraphs.
    const start=limits.comparePoint(r.startContainer,r.startOffset);
    const end=limits.comparePoint(r.endContainer,r.endOffset);
-   if(start>0||end<0){sel.removeAllRanges();return;}
-   if(start===0&&end===0)return;
    const backwards=sel.anchorNode===r.endContainer&&sel.anchorOffset===r.endOffset;
-   const a=start<0?[limits.startContainer,limits.startOffset]:[r.startContainer,r.startOffset];
-   const b=end>0?[limits.endContainer,limits.endOffset]:[r.endContainer,r.endOffset];
+   let a=start<0?[limits.startContainer,limits.startOffset]:[r.startContainer,r.startOffset];
+   let b=end>0?[limits.endContainer,limits.endOffset]:[r.endContainer,r.endOffset];
+   const prev=lock.previous;
+   const movingStart=prev&&!samePoint(a,prev.a)&&samePoint(b,prev.b);
+   const movingEnd=prev&&samePoint(a,prev.a)&&!samePoint(b,prev.b);
+   let corrected=start!==0||end!==0;
+   if(start>0||end<0){
+     if(!prev){sel.removeAllRanges();return;}
+     a=prev.a;b=prev.b;corrected=true;
+   }else if(movingStart||movingEnd){
+     const point=movingStart?a:b,old=movingStart?prev.a:prev.b;
+     const edge=movingStart?[limits.startContainer,limits.startOffset]:[limits.endContainer,limits.endOffset];
+     const rect=caretRect(d,...point),oldRect=caretRect(d,...old);
+     const pointer=lock.pointer;
+     if(pointer&&performance.now()-pointer.time<160&&(!rect||pointer.y<rect.top-4||pointer.y>rect.bottom+4)){
+       const nearest=nearestCaret(d,pointer.x,pointer.y,limits);
+       if(nearest){if(movingStart)a=nearest;else b=nearest;corrected=true;lock.geometry++;}
+     }else if((samePoint(point,edge)|| (movingStart?start<0:end>0))&&rect&&oldRect&&Math.abs(rect.top-oldRect.top)>Math.max(rect.height,oldRect.height)*3){
+       // Popup-driven selection has no reliable coordinates here. Preserve
+       // the last valid endpoint rather than selecting the whole page.
+       if(movingStart)a=old;else b=old;
+       corrected=true;lock.edgeRejects++;
+     }
+   }
+   if(!corrected){rememberSelection(lock,sel);return;}
+   // Never invert the endpoints after a nearest-line correction.
+   const test=d.createRange();
+   test.setStart(...a);test.setEnd(...b);
+   if(test.collapsed){if(!prev)return;a=prev.a;b=prev.b;}
    lock.updating=true;
-   try{sel.setBaseAndExtent(...(backwards?b:a),...(backwards?a:b));}
-   finally{lock.updating=false;}
+   try{
+     sel.setBaseAndExtent(...(backwards?b:a),...(backwards?a:b));
+     lock.corrections++;
+     if(sel.rangeCount&&!sel.isCollapsed)rememberSelection(lock,sel);
+   }finally{lock.updating=false;}
+ }
+ function selectionDiagnostics(d){
+   const lock=pageLocks.get(d);
+   return lock?{page:lock.page,corrections:lock.corrections,edgeRejects:lock.edgeRejects,geometry:lock.geometry,pointerSamples:lock.pointerSamples}:null;
  }
  function unlockPage(d){
    const old=pageLocks.get(d);
-   if(old){d.removeEventListener('selectionchange',old.listener);pageLocks.delete(d);}
+   if(old){
+     d.removeEventListener('selectionchange',old.listener);
+     d.removeEventListener('pointermove',old.pointerListener,true);
+     d.removeEventListener('touchmove',old.pointerListener,true);
+     pageLocks.delete(d);
+   }
  }
  function lockPage(d,page){
    unlockPage(d);
@@ -264,8 +334,17 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const bounds=width>0?pageBounds(d,page,width):null;
    if(!bounds){clearSelection(d);return false;}
    const listener=()=>clampPageSelection(d);
-   pageLocks.set(d,{bounds,listener,updating:false});
+   const lock={page,bounds,listener,updating:false,previous:null,pointer:null,corrections:0,edgeRejects:0,geometry:0,pointerSamples:0};
+   lock.pointerListener=e=>{
+     const p=e.touches?.[0]||e;
+     if(Number.isFinite(p.clientX)&&Number.isFinite(p.clientY)){
+       lock.pointer={x:p.clientX,y:p.clientY,time:performance.now()};lock.pointerSamples++;
+     }
+   };
+   pageLocks.set(d,lock);
    d.addEventListener('selectionchange',listener);
+   d.addEventListener('pointermove',lock.pointerListener,true);
+   d.addEventListener('touchmove',lock.pointerListener,{capture:true,passive:true});
    clampPageSelection(d);
    return true;
  }
@@ -300,6 +379,6 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    if(rect.top>=y&&rect.bottom<=y+height)return null;
    return {y:Math.max(0,rect.top+d.defaultView.scrollY-height/3)};
  }
- return {capture,locate,pages,invalidate,invalidateGeometry,selection,point,clearSelection,decorate,follow,lockPage,unlockPage};
+ return {capture,locate,pages,invalidate,invalidateGeometry,selection,point,clearSelection,decorate,follow,lockPage,unlockPage,selectionDiagnostics};
 })()
 """

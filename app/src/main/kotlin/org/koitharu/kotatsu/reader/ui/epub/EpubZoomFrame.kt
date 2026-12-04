@@ -83,10 +83,14 @@ class EpubZoomFrame @JvmOverloads constructor(
 	internal fun resetReaderZoom() = resetZoom()
 	internal fun refreshReaderTransform() = applyTransform()
 
-	private fun resetZoom() {
+	private fun cancelZoomAnimation() {
 		val previous = animator
 		animator = null
 		previous?.cancel()
+	}
+
+	private fun resetZoom() {
+		cancelZoomAnimation()
 		zoomScale = MIN_SCALE
 		translationXValue = 0f
 		translationYValue = 0f
@@ -134,26 +138,31 @@ class EpubZoomFrame @JvmOverloads constructor(
 
 	override fun onDetachedFromWindow() {
 		removeCallbacks(zoomDiagnostic)
+		cancelZoomAnimation()
 		super.onDetachedFromWindow()
 	}
 
 	private fun animateScaleTo(target: Float, focusX: Float, focusY: Float) {
 		val newScale = target.coerceIn(MIN_SCALE, MAX_SCALE)
-		animator?.cancel()
-		animator = ValueAnimator.ofFloat(zoomScale, newScale).apply {
+		cancelZoomAnimation()
+		val next = ValueAnimator.ofFloat(zoomScale, newScale).apply {
 			duration = context.getAnimationDuration(android.R.integer.config_shortAnimTime)
 			interpolator = DecelerateInterpolator()
 			addUpdateListener { setScale(it.animatedValue as Float, focusX, focusY) }
-			doOnEnd {
-				if (newScale == MIN_SCALE) resetZoom()
+			doOnEnd { ended ->
+				if (animator === ended) {
+					animator = null
+					if (newScale == MIN_SCALE) resetZoom()
+				}
 			}
-			start()
 		}
+		animator = next
+		next.start()
 	}
 
 	private inner class ScaleListener : ScaleGestureDetector.SimpleOnScaleGestureListener() {
 		override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-			animator?.cancel()
+			cancelZoomAnimation()
 			return true
 		}
 

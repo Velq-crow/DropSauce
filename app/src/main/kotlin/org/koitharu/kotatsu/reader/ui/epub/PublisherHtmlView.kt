@@ -69,6 +69,7 @@ internal class PublisherHtmlView(
 	private var trailingAnchorQueued = false
 	private var pageAnchors: List<PublisherTextAnchor?> = emptyList()
 	private var completedPagedLayout: String? = null
+	private var logicalPages: PublisherLogicalPages? = null
 	private val pageAnchorCache = android.util.LruCache<String, List<PublisherTextAnchor?>>(5)
 	private var singleAnchorQueued = false
 	private var singleCssWidth = 0.0
@@ -90,7 +91,7 @@ internal class PublisherHtmlView(
 		urls.getOrNull(visibleChapter)?.let(epubResources::remoteChapterEntry)?.let { remote?.failed(it) } == true
 	var scrollRestoreFailed = false
 		private set
-	val hasStablePosition: Boolean get() = ready && !disposed && nativeZoom == null && !previewActive && !sliderJumpPending &&
+	val hasStablePosition: Boolean get() = ready && !disposed && nativeZoom == null && zoomRecoveryPosition == null && !previewActive && !sliderJumpPending &&
 		(!paged || completedPagedLayout == layoutKey()) && visibleChapter in urls.indices && !chapterLoadFailed
 	private var ready = false
 	private var documentReady = false
@@ -106,108 +107,171 @@ internal class PublisherHtmlView(
 	private var previewQueued = false
 	private var previewInFlight = false
 	private var previewGeneration = 0
-	// Keep the ordinary page coordinate system frozen while Chromium magnifies
-	// the layout viewport. Return to scale 1 before changing the document.
-	private data class NativeZoom(val position: PublisherReadingPosition, val pages: Int,
-		val baseX: Int, val baseScale: Float, var actual: Float = 1f,
-		var target: Float = 1f, var tx: Float = 0f, var ty: Float = 0f, var requested: Float = 1f)
+	// DOM columns and reading history are independent of the physical zoomed
+	// scroll extent. The browser's visualViewport is the authority for zoom.
+	private data class NativeZoom(val position: PublisherReadingPosition, val pages: PublisherLogicalPages,
+		val baseX: Int, var actual: Double = 1.0, var target: Float = 1f,
+		var tx: Float = 0f, var ty: Float = 0f, var attempts: Int = 0,
+		var verifying: Boolean = false, var unitSamples: Int = 0)
 	private var nativeZoom: NativeZoom? = null
-	private var nativeZoomRejected = false
+	private var zoomFallbackGesture = false
 	private var zoomCheck: Runnable? = null
 	private var zoomAction: (() -> Unit)? = null
-	private var zoomRecoveryAction: (() -> Unit)? = null
+	private var zoomRecoveryPosition: PublisherReadingPosition? = null
+	private var zoomRecoveryAttempts = 0
 
-	@Suppress("DEPRECATION")
 	fun applyReaderZoom(factor: Float, tx: Float, ty: Float): Boolean {
-		if (disposed || !paged || nativeZoomRejected || previewActive || !ready || hasTextSelection) return false
+		if (factor <= 1f) zoomFallbackGesture = false
+		if (zoomRecoveryPosition != null) return true
+		if (disposed || !paged || previewActive || !ready || hasTextSelection || zoomFallbackGesture) return false
 		var state = nativeZoom
 		if (state == null) {
-			if (factor <= 1f) return false
+			if (factor <= 1f || !hasStablePosition) return false
 			val position = precisePosition() ?: return false
-			val base = scale
-			if (!base.isFinite() || base <= 0f) return false
-			state = NativeZoom(position, pageCount, pageOffset(pageIndex), base)
+			val pages = logicalPages ?: return false
 			parkForBoundary()
-			settings.setSupportZoom(true)
+			velocityTracker?.recycle()
+			velocityTracker = null
+			pageTouchActive = false
+			swipe = false
+			verticalGesture = false
+			state = NativeZoom(position, pages, pages.offset(position.coordinate.roundToInt()))
 			nativeZoom = state
+			settings.setSupportZoom(true)
 		}
-		state.target = factor.coerceIn(1f, 2.5f)
-		state.tx = tx
-		state.ty = ty
+		val target = if (zoomAction != null) 1f else factor.coerceIn(PublisherZoomGeometry.MIN, PublisherZoomGeometry.MAX)
+		if (state.target != target) {
+			state.target = target
+			state.attempts = 0
+			state.unitSamples = 0
+		}
+		state.tx = if (target <= 1f) 0f else tx
+		state.ty = if (target <= 1f) 0f else ty
+		if (target > 1f) panNativeZoom(state)
 		updateNativeZoom(state)
-		return nativeZoom != null
+		return nativeZoom != null || zoomRecoveryPosition != null
 	}
 
-	@Suppress("DEPRECATION")
-	private fun updateNativeZoom(state: NativeZoom) {
-		if (disposed || nativeZoom !== state) return
-		state.actual = (scale / state.baseScale).coerceAtLeast(.01f)
-		if (abs(state.actual-state.target) <= .015f) {
-			zoomCheck?.let(::removeCallbacks)
-			zoomCheck = null
-			if (state.target <= 1f) {
-				nativeZoom = null
-				settings.setSupportZoom(false)
-				scrollTo(pageOffset(state.position.coordinate.roundToInt()), 0)
-				val action = zoomAction
-				zoomAction = null
-				if (action != null) action() else onProgress()
-			} else {
-				val ratio = state.actual
-				val x = (state.baseX * ratio - state.tx).roundToInt()
-				val y = (-state.ty).roundToInt()
-				scrollTo(x.coerceIn(0, maxScroll()), y.coerceIn(0, (computeVerticalScrollRange()-height).coerceAtLeast(0)))
-			}
-			return
+	private fun panNativeZoom(state: NativeZoom) {
+		if (nativeZoom !== state || state.target <= 1f || disposed) return
+		val x = PublisherZoomGeometry.panOffset(state.baseX,state.actual,state.tx,state.target,maxScroll())
+		val y = PublisherZoomGeometry.panOffset(0,state.actual,state.ty,state.target,
+			(computeVerticalScrollRange()-height).coerceAtLeast(0))
+		scrollTo(x,y)
+	}
+
+	private fun readVisualScale(callback: (Double) -> Unit) {
+		evaluateJavascript("window.visualViewport ? window.visualViewport.scale : null") { raw ->
+			callback(raw?.toDoubleOrNull() ?: Double.NaN)
 		}
-		// One request at a time; the scale callback or bounded verification
-		// consumes the newest pinch/animation target.
-		if (zoomCheck != null) return
-		state.requested = state.target
-		val before = state.actual
-		runCatching { zoomBy((state.requested / before).coerceIn(.01f, 100f)) }
+	}
+
+	private fun scheduleZoomCheck(state: NativeZoom, delay: Long = 60L) {
+		if (disposed || nativeZoom !== state || zoomCheck != null) return
 		val check = Runnable {
 			zoomCheck = null
-			if (disposed || nativeZoom !== state) return@Runnable
-			state.actual = scale / state.baseScale
-			breadcrumb("HtmlReader") { "native zoom requested=${state.requested} actual=${state.actual} chapter=$chapter" }
-			if (abs(state.actual-before) < .01f && abs(state.actual-state.requested) > .03f) {
-				if (abs(state.actual-1f) < .03f) {
-					nativeZoom = null
-					nativeZoomRejected = true
-					settings.setSupportZoom(false)
-					val action = zoomAction
-					zoomAction = null
-					if (action != null) action() else (parent as? EpubZoomFrame)?.refreshReaderTransform()
-					onProgress()
-				} else {
-					// Don't publish zoomed coordinates as ordinary reading history.
-					// A renderer which cannot reset is reloaded at the captured anchor.
-					val saved = state.position
-					val action = zoomAction
-					zoomAction = null
-					nativeZoom = null
-					nativeZoomRejected = true
-					(parent as? EpubZoomFrame)?.resetReaderZoom()
-					settings.setSupportZoom(false)
-					zoomRecoveryAction = action
-					restorePosition = saved
-					documentReady = false
-					ready = false
-					pending = saved.fraction
-					revision++
-					loadUrl(urls[visibleChapter].toString())
-				}
-			} else updateNativeZoom(state)
+			updateNativeZoom(state)
 		}
 		zoomCheck = check
-		postDelayed(check, 90L)
+		postDelayed(check,delay)
+	}
+
+	private fun updateNativeZoom(state: NativeZoom) {
+		if (disposed || nativeZoom !== state || state.verifying || zoomCheck != null) return
+		state.verifying = true
+		readVisualScale { measured ->
+			if (disposed || nativeZoom !== state) return@readVisualScale
+			state.verifying = false
+			if (measured.isFinite() && measured > 0) state.actual = measured
+			val target = state.target
+			val range = maxScroll()
+			val atUnit = PublisherZoomGeometry.isUnit(measured)
+			val rangeRestored = PublisherZoomGeometry.rangeRestored(range,state.pages.maxOffset)
+			if (target <= 1f && atUnit && rangeRestored) {
+				// Require two compositor observations before making history/page
+				// gestures live again. Keep the original page pinned meanwhile.
+				scrollTo(state.baseX.coerceIn(0,range),0)
+				state.unitSamples++
+				if (state.unitSamples < 2) scheduleZoomCheck(state,40L)
+				else finishNativeZoom(state,false)
+				return@readVisualScale
+			}
+			state.unitSamples = 0
+			if (target > 1f && PublisherZoomGeometry.reached(measured,target)) {
+				state.attempts = 0
+				panNativeZoom(state)
+				return@readVisualScale
+			}
+			if (state.attempts >= 5) {
+				// A failed initial zoom may use the old external transform for
+				// this gesture only. A residual scale must never be published.
+				if (target > 1f && atUnit && rangeRestored) finishNativeZoom(state,true)
+				else recoverNativeZoom(state,"verification exhausted")
+				return@readVisualScale
+			}
+			state.attempts++
+			val factor = PublisherZoomGeometry.requestFactor(state.actual,target)
+			val accepted = runCatching { zoomBy(factor) }.getOrDefault(false)
+			breadcrumb("HtmlReader") { "native zoom requested=$target actual=$measured factor=$factor accepted=$accepted attempt=${state.attempts} nativeRange=$range baseline=${state.pages.maxOffset} chapter=$chapter" }
+			scheduleZoomCheck(state)
+		}
+	}
+
+	private fun finishNativeZoom(state: NativeZoom, externalFallback: Boolean) {
+		if (nativeZoom !== state || disposed) return
+		zoomCheck?.let(::removeCallbacks)
+		zoomCheck = null
+		// Scale and range have already been verified. No pageCount or
+		// progress calculation reads the magnified range.
+		logicalPages = state.pages
+		settledPage = state.position.coordinate.roundToInt().coerceIn(0,state.pages.count-1)
+		pending = state.position.fraction
+		scrollTo(state.baseX,0)
+		nativeZoom = null
+		settings.setSupportZoom(false)
+		zoomFallbackGesture = externalFallback
+		breadcrumb("HtmlReader") { "native zoom reset chapter=$chapter actual=${state.actual} page=$settledPage pages=${state.pages.count} range=${maxScroll()} externalFallback=$externalFallback" }
+		val action = zoomAction
+		zoomAction = null
+		if (action != null) action()
+		else {
+			if (externalFallback) (parent as? EpubZoomFrame)?.refreshReaderTransform()
+			onProgress()
+			drainSpeech()
+		}
+	}
+
+	private fun recoverNativeZoom(state: NativeZoom, reason: String) {
+		if (disposed || nativeZoom !== state) return
+		zoomCheck?.let(::removeCallbacks)
+		zoomCheck = null
+		zoomRecoveryPosition = state.position
+		zoomRecoveryAttempts = 0
+		nativeZoom = null
+		zoomFallbackGesture = false
+		ready = false
+		documentReady = false
+		restorePosition = state.position
+		pending = state.position.fraction
+		revision++
+		settings.setSupportZoom(false)
+		(parent as? EpubZoomFrame)?.resetReaderZoom()
+		breadcrumb("HtmlReader") { "native zoom recovery chapter=$chapter reason=$reason actual=${state.actual} page=${state.position.coordinate} pages=${state.pages.count}" }
+		loadUrl(urls[visibleChapter].toString())
 	}
 
 	private fun leaveNativeZoom(action: () -> Unit): Boolean {
+		if (zoomRecoveryPosition != null) {
+			zoomAction = action
+			return true
+		}
 		val state = nativeZoom ?: return false
 		zoomAction = action
-		state.target = 1f
+		if (state.target != 1f) {
+			state.target = 1f
+			state.attempts = 0
+			state.unitSamples = 0
+		}
 		state.tx = 0f
 		state.ty = 0f
 		(parent as? EpubZoomFrame)?.resetReaderZoom()
@@ -484,16 +548,6 @@ internal class PublisherHtmlView(
 				return false
 			}
 
-			override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
-				nativeZoom?.let { state ->
-					post { if (nativeZoom === state) {
-						zoomCheck?.let(::removeCallbacks)
-						zoomCheck = null
-						updateNativeZoom(state)
-					} }
-				}
-			}
-
 			override fun onPageFinished(view: WebView, url: String) {
 				if (disposed) return
 				// Engine capability is independent of chapter revisions: applyStyle
@@ -514,7 +568,7 @@ internal class PublisherHtmlView(
 
 	// Preserve Chromium's floating toolbar, native handles, copy and share.
 	override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
-		if (nativeZoom != null || managedSelection?.active == true) return null
+		if (nativeZoom != null || zoomRecoveryPosition != null || managedSelection?.active == true) return null
 		if (type != ActionMode.TYPE_FLOATING) return super.startActionMode(callback, type)
 		return super.startActionMode(object : ActionMode.Callback2() {
 			override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
@@ -860,9 +914,7 @@ internal class PublisherHtmlView(
 		if (paged) PublisherPageGeometry.fraction(settledPage, pageCount)
 		else if (max == 0) 0.0 else (scrollY.toDouble() / max).coerceIn(0.0, 1.0)
 	}
-	val pageCount: Int get() = nativeZoom?.pages ?: if (paged && ready && width > 0) {
-		PublisherPageGeometry.count(maxScroll(), width)
-	} else 0
+	val pageCount: Int get() = if (paged && (ready || zoomRecoveryPosition != null)) logicalPages?.count ?: 0 else 0
 	val pageIndex: Int get() = if (pageCount > 0) settledPage.coerceIn(0, pageCount - 1) else 0
 
 	fun open(index: Int, position: Double, saved: PublisherReadingPosition? = null, animateBoundary: Boolean = false) {
@@ -1289,6 +1341,7 @@ internal class PublisherHtmlView(
 	/** Current precise location; use synchronous page/scroll coordinates even if a JS callback is pending. */
 	fun precisePosition(): PublisherReadingPosition? {
 		nativeZoom?.let { return it.position }
+		zoomRecoveryPosition?.let { return it }
 		if (previewActive) return previewAnchor ?: restorePosition
 		if (!ready || disposed) return restorePosition
 		if (visibleChapter !in urls.indices) return null
@@ -1343,6 +1396,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun applyStyle(position: Double) {
+		if (nativeZoom != null && leaveNativeZoom { applyStyle(position) }) return
 		managedSelection?.clear()
 		paintedDecorations = null
 		cancelPageAnimation()
@@ -1446,6 +1500,45 @@ internal class PublisherHtmlView(
 					applyStyle(position)
 					return
 				}
+				val recovering = zoomRecoveryPosition
+				if (recovering != null) {
+					readVisualScale { measured ->
+						if (disposed || revision != ticket || zoomRecoveryPosition !== recovering) return@readVisualScale
+						val columns = anchorTarget?.optInt("count",0) ?: 0
+						val candidate = PublisherLogicalPages.fromLayout(columns,maxScroll(),width)
+						val correctRange = PublisherZoomGeometry.rangeRestored(maxScroll(),candidate.maxOffset)
+						if (PublisherZoomGeometry.isUnit(measured) && correctRange) {
+							settings.setSupportZoom(false)
+							zoomRecoveryPosition = null
+							zoomRecoveryAttempts = 0
+							breadcrumb("HtmlReader") { "native zoom recovered chapter=$chapter actual=$measured pages=${candidate.count}" }
+							completed = false
+							finish()
+						} else if (++zoomRecoveryAttempts <= 3) {
+							settings.setSupportZoom(true)
+							runCatching { zoomBy(0.5f) }
+							breadcrumb("HtmlReader") { "native zoom recovery retry chapter=$chapter actual=$measured attempt=$zoomRecoveryAttempts" }
+							postDelayed({
+								if (!disposed && revision == ticket && zoomRecoveryPosition === recovering) {
+									restorePosition = recovering
+									applyStyle(recovering.fraction)
+								}
+							},100L)
+						} else {
+							// Use the existing native-reader fallback rather than
+							// accepting a corrupted page count or saving bad progress.
+							settings.setSupportZoom(false)
+							restorePosition = recovering
+							zoomRecoveryPosition = null
+							zoomAction = null
+							scrollRestoreFailed = true
+							breadcrumb("HtmlReader") { "native zoom recovery failed chapter=$chapter actual=$measured" }
+							onProgress()
+						}
+					}
+					return
+				}
+				logicalPages = PublisherLogicalPages.fromLayout(anchorTarget?.optInt("count",0) ?: 0,maxScroll(),width)
 				completedPagedLayout = requestedLayout
 				ready = true
 				breadcrumb("HtmlReader") { "paged ready chapter=$chapter layoutMs=${now()-layoutStarted} openMs=${now()-chapterOpenedAt} pages=$pageCount standby=$warmStandby" }
@@ -1459,7 +1552,7 @@ internal class PublisherHtmlView(
 				drainSpeech()
 				revealChapterWhenDrawn()
 				schedulePagedPrefetch()
-				zoomRecoveryAction?.let { action -> zoomRecoveryAction = null; action() }
+				zoomAction?.let { action -> zoomAction = null; action() }
 			}
 			postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
 				override fun onComplete(requestId: Long) = finish()
@@ -1576,8 +1669,7 @@ internal class PublisherHtmlView(
 		invalidate()
 	}
 
-	private fun pageOffset(page: Int): Int =
-		PublisherPageGeometry.offset(page, pageCount, maxScroll())
+	private fun pageOffset(page: Int): Int = logicalPages?.offset(page) ?: 0
 
 	private fun cancelPageAnimation() {
 		val previous = pageAnimation
@@ -1716,7 +1808,7 @@ internal class PublisherHtmlView(
 	override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
 		super.onScrollChanged(l, t, oldl, oldt)
 		if (!paged) managedSelection?.viewportChanged()
-		if (previewActive || nativeZoom != null) return
+		if (previewActive || nativeZoom != null || zoomRecoveryPosition != null) return
 		if (paged && selectionPage != null) {
 			pinSelectionPage()
 			return
@@ -1738,14 +1830,13 @@ internal class PublisherHtmlView(
 	// Links within a chapter can scroll Chromium directly to an anchor. Snap that
 	// movement back to a complete page too, without treating animation frames as progress.
 	private fun reconcilePage() {
-		if (nativeZoom != null || previewActive || hasTextSelection || pageReconcileQueued || chapterTransition != null || scrollX == pageOffset(settledPage)) return
+		if (nativeZoom != null || zoomRecoveryPosition != null || previewActive || hasTextSelection || pageReconcileQueued || chapterTransition != null || scrollX == pageOffset(settledPage)) return
 		pageReconcileQueued = true
 		val ticket = revision
 		postDelayed({
 			pageReconcileQueued = false
 			if (!disposed && paged && ready && nativeZoom == null && !previewActive && !hasTextSelection && !pageTouchActive && pageAnimation == null && chapterTransition == null && ticket == revision) {
-				val count = pageCount
-				val target = PublisherPageGeometry.index(scrollX.toDouble() / maxScroll().coerceAtLeast(1), count)
+				val target = logicalPages?.index(scrollX) ?: 0
 				if (target != pageIndex || abs(scrollX - pageOffset(target)) > 2) settlePage(target, false)
 			}
 		}, 48L)
@@ -1778,7 +1869,10 @@ internal class PublisherHtmlView(
 	}
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {
-		if (nativeZoom != null) return true
+		if (nativeZoom != null || zoomRecoveryPosition != null) {
+			if (event.actionMasked == MotionEvent.ACTION_CANCEL) super.onTouchEvent(event)
+			return true
+		}
 		if (managedSelection?.active == true) {
 			// Deliver cancellation of the initiating Chromium touch stream.
 			if (event.actionMasked == MotionEvent.ACTION_CANCEL) super.onTouchEvent(event)
@@ -1815,7 +1909,7 @@ internal class PublisherHtmlView(
 					interruptedPage = if (pageAnimation != null) pageIndex else null
 					cancelPageAnimation()
 					gestureStartX = scrollX
-					gesturePage = PublisherPageGeometry.index(scrollX.toDouble() / maxScroll().coerceAtLeast(1), pageCount)
+					gesturePage = logicalPages?.index(scrollX) ?: 0
 					breadcrumb("HtmlReader") { "page down chapter=$chapter page=$gesturePage x=$gestureStartX interrupted=$interruptedPage" }
 				}
 			}
@@ -1918,7 +2012,7 @@ internal class PublisherHtmlView(
 		zoomCheck?.let(::removeCallbacks)
 		zoomCheck = null
 		zoomAction = null
-		zoomRecoveryAction = null
+		zoomRecoveryPosition = null
 		nativeZoom = null
 		styleRequest?.let(::removeCallbacks)
 		styleRequest = null

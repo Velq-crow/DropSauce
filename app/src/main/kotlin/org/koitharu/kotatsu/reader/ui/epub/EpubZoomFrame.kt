@@ -24,6 +24,8 @@ class EpubZoomFrame @JvmOverloads constructor(
 	private var translationXValue = 0f
 	private var translationYValue = 0f
 	private var isPanning = false
+	private var htmlDoubleTap = false
+	private var htmlMultiTouch = false
 	private var animator: ValueAnimator? = null
 	internal var onReaderInteraction: (() -> Unit)? = null
 	private val zoomDiagnostic = Runnable { (activeChild() as? PublisherHtmlView)?.diagnoseZoom(zoomScale, translationXValue, translationYValue) }
@@ -40,7 +42,30 @@ class EpubZoomFrame @JvmOverloads constructor(
 
 	override fun dispatchTouchEvent(event: MotionEvent): Boolean {
 		if (event.actionMasked == MotionEvent.ACTION_DOWN) onReaderInteraction?.invoke()
-		if ((activeChild() as? PublisherHtmlView)?.hasTextSelection == true) {
+		val html = activeChild() as? PublisherHtmlView
+		if (html != null && !html.hasTextSelection) {
+			// The native novel TextView still uses the existing Android
+			// scale detector; the HTML renderer owns its pinch/pan stream.
+			if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+				htmlDoubleTap = false
+				htmlMultiTouch = false
+			}
+			if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+				htmlMultiTouch = true
+				val cancel = MotionEvent.obtain(event)
+				cancel.action = MotionEvent.ACTION_CANCEL
+				gestureDetector.onTouchEvent(cancel)
+				cancel.recycle()
+			}
+			if (!htmlMultiTouch) gestureDetector.onTouchEvent(event)
+			val handled = super.dispatchTouchEvent(event)
+			if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+				htmlDoubleTap = false
+				htmlMultiTouch = false
+			}
+			return handled
+		}
+		if (html?.hasTextSelection == true) {
 			if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
 				gestureDetector.onTouchEvent(event)
 				scaleDetector.onTouchEvent(event)
@@ -59,7 +84,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 	}
 
 	override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-		if ((activeChild() as? PublisherHtmlView)?.hasTextSelection == true) return false
+		if (activeChild() is PublisherHtmlView) return htmlDoubleTap
 		return scaleDetector.isInProgress ||
 			event.pointerCount > 1 ||
 			isPanning
@@ -73,10 +98,14 @@ class EpubZoomFrame @JvmOverloads constructor(
 	}
 
 	fun zoomIn() {
+		val html = activeChild() as? PublisherHtmlView
+		if (html != null) { html.adjustBrowserZoom(ZOOM_IN_FACTOR); return }
 		animateScaleTo(zoomScale * ZOOM_IN_FACTOR, width / 2f, height / 2f)
 	}
 
 	fun zoomOut() {
+		val html = activeChild() as? PublisherHtmlView
+		if (html != null) { html.adjustBrowserZoom(ZOOM_OUT_FACTOR); return }
 		animateScaleTo(zoomScale * ZOOM_OUT_FACTOR, width / 2f, height / 2f)
 	}
 
@@ -123,7 +152,8 @@ class EpubZoomFrame @JvmOverloads constructor(
 
 	private fun applyTransform() {
 		val child = activeChild() ?: return
-		val native = (child as? PublisherHtmlView)?.applyReaderZoom(zoomScale, translationXValue, translationYValue) == true
+		val native = child is PublisherHtmlView
+		if (native && zoomScale == MIN_SCALE) (child as PublisherHtmlView).resetBrowserZoom()
 		child.pivotX = 0f
 		child.pivotY = 0f
 		child.scaleX = if (native) 1f else zoomScale
@@ -176,6 +206,11 @@ class EpubZoomFrame @JvmOverloads constructor(
 		override fun onDown(e: MotionEvent): Boolean = true
 
 		override fun onDoubleTap(e: MotionEvent): Boolean {
+			val html = activeChild() as? PublisherHtmlView
+			if (html != null) {
+				htmlDoubleTap = html.adjustBrowserZoom(1f,toggle = true)
+				return htmlDoubleTap
+			}
 			val target = if (zoomScale > MIN_SCALE) MIN_SCALE else DOUBLE_TAP_SCALE
 			animateScaleTo(target, e.x, e.y)
 			return true
@@ -187,7 +222,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 			distanceX: Float,
 			distanceY: Float,
 		): Boolean {
-			if (zoomScale <= MIN_SCALE) return false
+			if (activeChild() is PublisherHtmlView || zoomScale <= MIN_SCALE) return false
 			isPanning = !isVerticalReadingMode || abs(distanceX) > abs(distanceY)
 			if (!isPanning) return false
 			panBy(distanceX, distanceY)

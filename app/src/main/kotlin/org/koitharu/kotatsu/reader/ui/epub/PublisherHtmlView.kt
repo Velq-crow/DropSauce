@@ -218,7 +218,7 @@ internal class PublisherHtmlView(
 	private var chapterOpenedAt = 0L
 	var warmStandby = false
 	var onPreparedBoundary: ((Int, Double, Boolean) -> Boolean)? = null
-	val canPrepareNeighbours get() = paged && hasStablePosition && !warmStandby && scaleX == 1f && scaleY == 1f
+	val canPrepareNeighbours get() = paged && hasStablePosition && !hasTextSelection && !warmStandby && scaleX == 1f && scaleY == 1f
 	fun adjacentChapter(delta: Int): Int? = originalIndices.getOrNull(visibleChapter + delta)
 	fun parkForBoundary() {
 		cancelChapterTransition()
@@ -612,7 +612,7 @@ internal class PublisherHtmlView(
 				"all" -> "allManaged(document,$id)"
 				else -> "managedState(document,$id)"
 			}
-			"(function(){const value=window.__dsTextPosition?.$method;return value?Object.assign(value,{chapter:$visibleChapter,viewportWidth:innerWidth}):null;})()"
+			"(function(){const value=window.__dsTextPosition?.$method;return value?Object.assign(value,{chapter:$visibleChapter,viewportWidth:innerWidth,scrollMin:0,scrollMax:${if (paged) "0" else "Math.max(0,document.documentElement.scrollHeight-innerHeight)"}}}):null;})()"
 		}
 		queryText(call,callback)
 	}
@@ -624,6 +624,21 @@ internal class PublisherHtmlView(
 		val text = value.optString("text")
 		return if (text.isBlank() || start.index < 0 || end.index < start.index) null
 			else PublisherHtmlTextSelection(index,start,end,text)
+	}
+
+	fun scrollManagedSelectionBy(delta: Int, lower: Int, upper: Int): Boolean {
+		if (paged || !ready || disposed || !managedSelection.active || delta == 0) return false
+		val before = scrollY
+		// Never jump backward to a boundary when the selected short chapter
+		// is already visible alongside another chapter.
+		val target = if (delta > 0) minOf(before+delta, maxOf(before,upper)) else maxOf(before+delta,minOf(before,lower))
+		scrollTo(0,target.coerceIn(0,maxScroll()))
+		return scrollY != before
+	}
+	fun canScrollManagedSelection(): Boolean = !paged && ready && !disposed
+
+	private fun resetManagedSelection() {
+		managedSelection.clear()
 	}
 
 	fun clearManagedSelection(id: Int) {
@@ -1678,7 +1693,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun scrollPixels(delta: Int): Boolean {
-		if (!hasStablePosition || paged || scrollSeekPending || delta == 0) return false
+		if (!hasStablePosition || paged || scrollSeekPending || hasTextSelection || delta == 0) return false
 		if (continuous) {
 			if (!canScrollVertically(if (delta > 0) 1 else -1)) { queueSnapshot(); return false }
 			scrollBy(0, delta)

@@ -183,5 +183,54 @@ class ReaderBrowserTests(unittest.TestCase):
         self.assertGreaterEqual(result["stats"]["geometry"], 1)
 
 
+    def test_equivalent_dom_boundary_does_not_hide_moving_endpoint(self):
+        result = self.evaluate("""() => {
+            const a=document.querySelectorAll('p'),s=getSelection(),n=a[7].firstChild;
+            s.setBaseAndExtent(n,4,n,n.length);
+            if(!p.lockPage(document,0))return null;
+            const initial=s.toString();
+            // Chromium may express the end as the containing paragraph's
+            // child boundary instead of the last offset in its text node.
+            s.setBaseAndExtent(a[1].firstChild,0,a[7],1);
+            p.selection(document);
+            return {initial,actual:s.toString(),stats:p.selectionDiagnostics(document)};
+        }""")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["initial"], result["actual"])
+        self.assertGreaterEqual(result["stats"]["equivalent"], 1)
+        self.assertGreaterEqual(result["stats"]["edgeRejects"], 1)
+
+    def test_both_endpoint_changes_preserve_stationary_handle(self):
+        result = self.evaluate("""() => {
+            const a=document.querySelectorAll('p'),s=getSelection(),n=a[7].firstChild;
+            s.setBaseAndExtent(n,4,n,15);
+            if(!p.lockPage(document,0))return null;
+            const initial=s.toString();
+            // The stationary handle shifted by one meaningful character.
+            // The moving handle unexpectedly jumped six paragraphs upward.
+            s.setBaseAndExtent(a[1].firstChild,0,n,16);
+            p.selection(document);
+            return {initial,actual:s.toString(),stats:p.selectionDiagnostics(document)};
+        }""")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["initial"], result["actual"])
+        self.assertGreaterEqual(result["stats"]["bothMoved"], 1)
+        self.assertGreaterEqual(result["stats"]["classified"], 1)
+
+    def test_both_endpoints_teleport_outward_without_pointer(self):
+        result = self.evaluate("""() => {
+            const a=document.querySelectorAll('p'),s=getSelection(),n=a[6].firstChild;
+            s.setBaseAndExtent(n,4,n,15);
+            if(!p.lockPage(document,0))return null;
+            const initial=s.toString();
+            s.setBaseAndExtent(a[1].firstChild,0,a[9].firstChild,20);
+            p.selection(document);
+            return {initial,actual:s.toString(),stats:p.selectionDiagnostics(document)};
+        }""")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["initial"], result["actual"])
+        self.assertGreaterEqual(result["stats"]["rejectedBoth"], 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -24,17 +24,26 @@ internal class PublisherRemoteContent(
 	private data class Asset(val url: String, val stylesheet: Boolean)
 	private val assets = LruCache<String, Asset>(2048)
 	private val failures = ConcurrentHashMap.newKeySet<String>()
+	// Bounded session-local cache shared by foreground requests and read-ahead.
+	// Keep the registration allow-list authoritative, even for cached assets.
+	private val prepared = object : LruCache<String, Resource>(24 * 1024 * 1024) {
+		override fun sizeOf(key: String, value: Resource): Int = value.bytes.size.coerceAtLeast(1)
+	}
+	fun preparedBytes(): Int = prepared.size()
+	fun clearPrepared() = prepared.evictAll()
 
 	val hasChapters: Boolean get() = chapters.isNotEmpty()
 	fun failed(entry: String) = entry in failures
 
 	fun load(entry: String): Resource? {
 		chapters[entry]?.let { url ->
+			prepared.get(entry)?.let { return it }
 			return runCatching {
 				val raw = loadHtml(url)
 				require(raw.isNotBlank() && raw.length <= MAX_HTML_CHARS)
 				val resource = rewriteDocument(raw, chapterBase(url), false)
 				failures.remove(entry)
+				prepared.put(entry, resource)
 				resource
 			}.getOrElse {
 				failures.add(entry)
@@ -43,6 +52,7 @@ internal class PublisherRemoteContent(
 			}
 		}
 		val asset = assets.get(entry) ?: return null
+		prepared.get(entry)?.let { return it }
 		return runCatching {
 			fetch(asset.url).use { response ->
 				if (!response.isSuccessful) return null
@@ -71,7 +81,39 @@ internal class PublisherRemoteContent(
 					Resource(mime, null, bytes)
 				}
 			}
-		}.getOrNull()
+		}.getOrNull()?.also { prepared.put(entry, it) }
+	}
+
+	/** Warm only assets already registered by the sanitized document/CSS.
+	 * The bounded cache avoids duplicate download/decode work on chapter entry;
+	 * no speculative request can bypass the source's existing HTTP policy.
+	 */
+	fun prefetch(entry: String, keepGoing: () -> Boolean): Int {
+		if (!keepGoing()) return 0
+		val document = load(entry) ?: return 0
+		if (failed(entry)) return 0
+		return prefetchAssets(document.bytes, keepGoing)
+	}
+
+	fun prefetchAssets(bytes: ByteArray, keepGoing: () -> Boolean): Int {
+		if (bytes.size > MAX_HTML_CHARS * 4 || !keepGoing()) return 0
+		val pending = ArrayDeque<String>()
+		val seen = HashSet<String>()
+		fun enqueue(value: String) {
+			for (match in REGISTERED_ASSET.findAll(value)) {
+				val key = match.value
+				if (seen.add(key) && pending.size < 32) pending.addLast(key)
+			}
+		}
+		enqueue(bytes.toString(Charsets.UTF_8))
+		var loaded = 0
+		while (pending.isNotEmpty() && loaded < 16 && keepGoing()) {
+			val key = pending.removeFirst()
+			val asset = load(key) ?: continue
+			loaded++
+			if (asset.mime == "text/css") enqueue(asset.bytes.toString(Charsets.UTF_8))
+		}
+		return loaded
 	}
 
 	/** Only called for chapters belonging to an extension's downloaded novel. */
@@ -136,6 +178,7 @@ internal class PublisherRemoteContent(
 	}
 
 	companion object {
+		private val REGISTERED_ASSET = Regex("__dropsauce_remote_asset__/[0-9a-f]{64}")
 		private const val MAX_HTML_CHARS = 4 * 1024 * 1024
 		private const val MAX_CSS_BYTES = 1024 * 1024
 		private const val MAX_ASSET_BYTES = 16 * 1024 * 1024

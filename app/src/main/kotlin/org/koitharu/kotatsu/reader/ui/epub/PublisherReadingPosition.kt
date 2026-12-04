@@ -28,7 +28,8 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
 (function(){
  const cache=new WeakMap();
  const ignored=/[\s\u200b\u2060\ufeff\u00ad\ufffc]/;
- function invalidate(d){cache.delete(d);}
+ const painted=new WeakMap();
+ function invalidate(d){cache.delete(d);painted.delete(d);}
  function index(d){
    const old=cache.get(d);if(old)return old;
    const list=[],byNode=new Map(),parts=[];
@@ -411,9 +412,18 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
      }
      if(group.size)registry.set(name,group);else registry.delete(name);
    };
-   paint('dropsauce-bookmark',bookmarks);
-   paint('dropsauce-spoken',spoken?[spoken]:[]);
+   const previous=painted.get(d),marksKey=JSON.stringify(bookmarks||[]),spokenKey=JSON.stringify(spoken||null);
+   if(previous?.marks!==marksKey)paint('dropsauce-bookmark',bookmarks);
+   if(previous?.spoken!==spokenKey)paint('dropsauce-spoken',spoken?[spoken]:[]);
+   painted.set(d,{marks:marksKey,spoken:spokenKey});
    return true;
+ }
+ function followAnchor(d,n,quote,x,y,width,height,paged){
+   const point=locate(d,n,quote);
+   if(!point)return null;
+   if(paged)return {page:Math.max(0,Math.floor((point.x+d.defaultView.scrollX+1)/width))};
+   if(point.y>=y&&point.y<y+height-2)return null;
+   return {y:Math.max(0,point.y+d.defaultView.scrollY-height/3)};
  }
  function follow(d,item,x,y,width,height,paged){
    if(!item)return null;
@@ -428,6 +438,6 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    if(rect.top>=y&&rect.bottom<=y+height)return null;
    return {y:Math.max(0,rect.top+d.defaultView.scrollY-height/3)};
  }
- return {capture,locate,pages,invalidate,invalidateGeometry,selection,point,clearSelection,decorate,follow,lockPage,unlockPage,selectionDiagnostics};
+ return {capture,locate,pages,invalidate,invalidateGeometry,selection,point,clearSelection,decorate,follow,followAnchor,lockPage,unlockPage,selectionDiagnostics};
 })()
 """

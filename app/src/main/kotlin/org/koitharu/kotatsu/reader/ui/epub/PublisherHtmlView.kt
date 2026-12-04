@@ -360,6 +360,7 @@ internal class PublisherHtmlView(
 		} else {
 			onProgress()
 			drainSpeech()
+			schedulePagedPrefetch()
 		}
 	}
 
@@ -1592,6 +1593,7 @@ internal class PublisherHtmlView(
 		val position = scrollFraction
 		breadcrumb("HtmlReader") { "fallback reason=$reason retries=$snapshotRetries ${diagnosticPosition()}" }
 		continuousDisabled = true
+		setBrowserZoomEnabled(false)
 		scrollHostLoaded = false
 		scrollHostOpening = false
 		scrollHostInitializing = false
@@ -2169,7 +2171,7 @@ internal class PublisherHtmlView(
 	override fun onTouchEvent(event: MotionEvent): Boolean {
 		if (zoomRecoveryPosition != null) return true
 		if (nativeZoom != null) return browserTouch(event)
-		if (event.actionMasked == MotionEvent.ACTION_DOWN) browserTouchStarted = true
+		if (event.actionMasked == MotionEvent.ACTION_DOWN) browserTouchStarted = ready && !previewActive && !scrollSeekPending && chapterTransition == null
 		if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && canUseBrowserZoom && enterBrowserPinch(event)) return true
 		if (managedSelection?.active == true) {
 			// Deliver cancellation of the initiating Chromium touch stream.

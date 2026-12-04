@@ -122,6 +122,7 @@ internal class PublisherHtmlView(
 	private var continuousZoomRecoveryVerified = false
 	private var browserTouchStarted = false
 	private var browserZoomAnimator: ValueAnimator? = null
+	private var browserZoomPreparing = false
 	private var zoomLayoutDirty = false
 	private var zoomGestureNumber = 0
 	private var zoomFrameProbe: android.view.Choreographer.FrameCallback? = null
@@ -188,6 +189,7 @@ internal class PublisherHtmlView(
 
 	private fun cancelBrowserZoomAnimation() {
 		val old = browserZoomAnimator
+		browserZoomPreparing = false
 		browserZoomAnimator = null
 		old?.cancel()
 		if (old != null) stopZoomFrameProbe()
@@ -203,8 +205,10 @@ internal class PublisherHtmlView(
 		state.attempts = 0
 		state.unitSamples = 0
 		val generation = ++state.generation
+		browserZoomPreparing = true
 		readVisualScale { measured ->
 			if (disposed || nativeZoom !== state || state.touchActive || generation != state.generation) return@readVisualScale
+			browserZoomPreparing = false
 			val start = measured.takeIf { it.isFinite() && it > 0 } ?: state.actual
 			state.actual = start
 			if (PublisherZoomGeometry.reached(start,target)) {
@@ -258,7 +262,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun scheduleZoomCheck(state: NativeZoom, delay: Long = 60L) {
-		if (disposed || nativeZoom !== state || state.touchActive || browserZoomAnimator != null || zoomCheck != null) return
+		if (disposed || nativeZoom !== state || state.touchActive || browserZoomPreparing || browserZoomAnimator != null || zoomCheck != null) return
 		val check = Runnable {
 			zoomCheck = null
 			updateNativeZoom(state)
@@ -268,13 +272,13 @@ internal class PublisherHtmlView(
 	}
 
 	private fun updateNativeZoom(state: NativeZoom) {
-		if (disposed || nativeZoom !== state || state.touchActive || browserZoomAnimator != null || state.verifying || zoomCheck != null) return
+		if (disposed || nativeZoom !== state || state.touchActive || browserZoomPreparing || browserZoomAnimator != null || state.verifying || zoomCheck != null) return
 		state.verifying = true
 		val generation = state.generation
 		readVisualScale { measured ->
 			if (disposed || nativeZoom !== state) return@readVisualScale
 			state.verifying = false
-			if (state.touchActive || browserZoomAnimator != null) return@readVisualScale
+			if (state.touchActive || browserZoomPreparing || browserZoomAnimator != null) return@readVisualScale
 			if (generation != state.generation) { updateNativeZoom(state); return@readVisualScale }
 			if (measured.isFinite() && measured > 0) state.actual = measured
 			val target = state.target

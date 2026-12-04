@@ -40,6 +40,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 
 	override fun dispatchTouchEvent(event: MotionEvent): Boolean {
 		if (event.actionMasked == MotionEvent.ACTION_DOWN) onReaderInteraction?.invoke()
+		if ((activeChild() as? PublisherHtmlView)?.hasTextSelection == true) return super.dispatchTouchEvent(event)
 		isPanning = false
 		gestureDetector.onTouchEvent(event)
 		scaleDetector.onTouchEvent(event)
@@ -51,6 +52,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 	}
 
 	override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+		if ((activeChild() as? PublisherHtmlView)?.hasTextSelection == true) return false
 		return scaleDetector.isInProgress ||
 			event.pointerCount > 1 ||
 			isPanning

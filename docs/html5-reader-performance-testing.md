@@ -61,7 +61,7 @@ Continuous scrolling uses Android's platform spline `OverScroller` and `ViewConf
 
 | Scenario | Expected result / diagnostics |
 | --- | --- |
-| One ordinary fling, then repeated maximum-speed flings (both directions) | `continuous fling start`: raw velocity, capped velocity, platform minimum/maximum and friction, projected distance/duration; `continuous fling stop`: actual relative travel and elapsed time. Compare against the original reader on the same phone, using the same book and settings. |
+| One ordinary fling, then repeated maximum-speed flings (both directions) | `continuous fling start`: raw velocity, capped velocity, platform minimum/maximum and friction, projected distance; `continuous fling stop`: actual relative travel and elapsed time. Compare against the original reader on the same phone, using the same book and settings. |
 | Fast fling, open chapter list, wait before choosing another chapter | Stop log reason chapter sheet (or window focus lost); no continuing manual-fling frames or chapter advancement after cancellation. |
 | Fast fling, open chapter list and choose Move progress / Peek, including distant chapters and quickly choosing again | `continuous seek start` and `continuous seek settled` use the same generation; obsolete snapshots are discarded. Check elapsed time, retries, chapter, history and reopen position. |
 | Tap an in-chapter progress slider during an uninterrupted fling | Jump once, then continue relative movement; no repeated restoration pinning. |
@@ -70,3 +70,22 @@ Continuous scrolling uses Android's platform spline `OverScroller` and `ViewConf
 | Repeatedly show/hide bars and rotate, then turn forward/backward | `warm chapter resize retained`, completed paged layouts, warm hits/misses. No reuse of stale page geometry; reuse attached neighbours for inset changes rather than repeatedly constructing WebViews. |
 
 Standalone arithmetic tests cover fling cap, threshold, direction, invalid velocity, relative deltas and coordinate bounds. Desktop browser tests cover equivalent DOM endpoints and two-endpoint changes; Android popup delivery and spline feel remain device-specific. Native zoom and cosmetic handle redesign are not changed by this checkpoint.
+
+
+## Fourth checkpoint: managed selection and scroll feel
+
+The original reader uses Android TextView's editor, opaque themed 14 dp circular handles and custom line background spans. HTML now uses a managed DOM range and an independent CSS Custom Highlight plus Android-drawn 14 dp circles in the reader overlay. The 48 dp touch targets, offset compensation, adaptive placement around selected glyph fragments and native floating toolbar are an app implementation inspired by that behaviour, not a byte-for-byte port of Android's private editor.
+
+| Scenario | Expected behaviour |
+| --- | --- |
+| Long-press ordinary text in paged and continuous mode | Select a complete word, including a word split across inline formatting; the native floating action toolbar shows Copy, Share, Select all and available dictionary/highlight actions. |
+| Grab the area around either handle, not just the visible circle | Handle moves with the finger without a vertical jump; the stationary text endpoint stays fixed. |
+| Drag sideways into blank margins, across paragraphs, and cross the stationary handle | Snap to the nearest glyph insertion point on the intended line; keep selection within the displayed page or continuous chapter. Circles should avoid selected glyphs when space permits. |
+| Hold a handle near the top/bottom edge in continuous mode | Scroll gradually within the selected chapter; release stops scrolling and restores the toolbar. |
+| Copy/share a multi-paragraph selection, add/remove persistent highlights, use dictionary | Selected text and meaningful anchor range remain consistent; paragraph boundaries retained on copy. |
+| Tap outside, Back, change chapter, resize, change formatting, pinch | No stale overlay or selection survives navigation/reflow; selection must not accidentally trigger a page turn or zoom. |
+| Compare ordinary and repeated fast flicks against main | Same platform OverScroller friction and device velocity cap. New 1.12 launch gain below the cap is a provisional calibration based on observed slower feel; repeated flicks skip redundant touch slop. Bounded continuous window prefetches ahead and behind. |
+
+Log markers: `managed selection start`, `managed selection drag` (queries/coalesced), and `continuous fling start` (raw, capped velocity, gain, projected distance) / `continuous fling stop` (actual duration/distance).
+
+Managed selection is used on normal-scale ordinary text with CSS Custom Highlight support. Link/image/editable-field context actions and unsupported/zoomed cases retain the prior native path where available. Selection is intentionally confined to one paginated page or continuous chapter; the existing 32,768-character selection limit remains. Desktop DOM tests are not a substitute for Android overlay, input and floating-toolbar tests. Exact scroll-speed parity requires a same-device comparison; no measured result is assumed.

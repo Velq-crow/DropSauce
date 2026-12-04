@@ -25,6 +25,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 	private var translationYValue = 0f
 	private var isPanning = false
 	private var animator: ValueAnimator? = null
+	private val zoomDiagnostic = Runnable { (getChildAt(0) as? PublisherHtmlView)?.diagnoseZoom(zoomScale, translationXValue, translationYValue) }
 
 	var isVerticalReadingMode = true
 		set(value) {
@@ -105,6 +106,15 @@ class EpubZoomFrame @JvmOverloads constructor(
 		child.scaleY = zoomScale
 		child.translationX = translationXValue
 		child.translationY = translationYValue
+		if (child is PublisherHtmlView) {
+			removeCallbacks(zoomDiagnostic)
+			postDelayed(zoomDiagnostic, 220L)
+		}
+	}
+
+	override fun onDetachedFromWindow() {
+		removeCallbacks(zoomDiagnostic)
+		super.onDetachedFromWindow()
 	}
 
 	private fun animateScaleTo(target: Float, focusX: Float, focusY: Float) {

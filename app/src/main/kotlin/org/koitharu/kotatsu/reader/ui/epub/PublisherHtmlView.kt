@@ -135,6 +135,9 @@ internal class PublisherHtmlView(
 	private var bookmarkDecorations = JSONObject()
 	private var spokenDecoration: JSONObject? = null
 	private var paintedDecorations: String? = null
+	private var speechQuery = 0
+	private var speechRequest: PublisherTextAnchor? = null
+	private var speechInFlight = false
 	var onTextAction: ((Int, PublisherHtmlTextSelection) -> Unit)? = null
 	var availableTextActions: ((PublisherHtmlTextSelection) -> Set<Int>)? = null
 	private var selectionActions: Set<Int>? = null
@@ -362,6 +365,37 @@ internal class PublisherHtmlView(
 		evaluateJavascript(script, null)
 	}
 
+	/** Resolve at most one spoken point at a time. The newest point wins over
+	 * intermediate callbacks from fast speech or repeated skip presses. */
+	fun followSpeechAnchor(anchor: PublisherTextAnchor) {
+		if (!paged) { followSpoken(); return }
+		speechRequest = anchor
+		speechQuery++
+		drainSpeech()
+	}
+
+	private fun drainSpeech() {
+		if (speechInFlight || !paged || !hasStablePosition || hasTextSelection) return
+		val anchor = speechRequest ?: return
+		speechRequest = null
+		speechInFlight = true
+		val ticket = speechQuery
+		val layout = revision
+		val started = now()
+		val json = JSONObject.quote(anchor.quote)
+		queryText("(function(){const p=window.__dsTextPosition?.locate(document,${anchor.index},$json);return p?{page:Math.floor((p.x+scrollX+1)/(document.documentElement.clientWidth||innerWidth))}:null;})()") { result ->
+			speechInFlight = false
+			if (!disposed && layout == revision && ticket == speechQuery && hasStablePosition && !hasTextSelection) {
+				val target = result?.optInt("page", -1) ?: -1
+				if (target >= 0 && target != pageIndex) {
+					breadcrumb("HtmlReader") { "tts page follow chapter=$chapter anchor=${anchor.index} from=$pageIndex to=$target lookupMs=${now()-started}" }
+					settlePage(target, true)
+				}
+			}
+			drainSpeech()
+		}
+	}
+
 	fun followSpoken() {
 		if (!hasStablePosition || hasTextSelection || scrollSeekPending) return
 		val item = spokenDecoration?.takeIf { it.optInt("chapter") == visibleChapter }?.optJSONObject("range") ?: return
@@ -443,6 +477,8 @@ internal class PublisherHtmlView(
 	private fun openVisible(index: Int, position: Double, animateBoundary: Boolean = false, saved: PublisherReadingPosition? = null) {
 		if (disposed || index !in urls.indices) return
 		selectionMode?.finish()
+		speechRequest = null
+		speechQuery++
 		sliderJumpPending = false
 		val target = position.coerceIn(0.0, 1.0)
 		chapterOpenedAt = now()
@@ -468,9 +504,11 @@ internal class PublisherHtmlView(
 			val direction = if ((index > visibleChapter) != rtl) 1 else -1
 			// Capture the fully aligned outgoing page, never a partial drag.
 			scrollTo(pageOffset(settledPage), 0)
+			val captureStarted = now()
 			val transition = PublisherChapterTransition.capture(this, direction, scrollBackground) {
 				if (chapterTransition === it) chapterTransition = null
 			}
+			breadcrumb("HtmlReader") { "chapter bitmap capture elapsedMs=${now()-captureStarted} success=${transition != null}" }
 			chapterTransition = transition
 			if (transition != null) {
 				val generation = ++chapterTransitionGeneration
@@ -929,6 +967,7 @@ internal class PublisherHtmlView(
 				if (page != null) settlePage(page, false) else seek(pending)
 				revealInitialPosition()
 				paintTextDecorations()
+				drainSpeech()
 				revealChapterWhenDrawn()
 				schedulePagedPrefetch()
 			}

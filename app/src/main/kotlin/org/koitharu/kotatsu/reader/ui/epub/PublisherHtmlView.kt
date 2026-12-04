@@ -13,6 +13,7 @@ import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.VelocityTracker
+import android.widget.OverScroller
 import android.view.animation.DecelerateInterpolator
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -251,6 +252,136 @@ internal class PublisherHtmlView(
 	private var velocityTracker: VelocityTracker? = null
 	private val flingMin = ViewConfiguration.get(context).scaledMinimumFlingVelocity
 	private val flingMax = ViewConfiguration.get(context).scaledMaximumFlingVelocity
+	// RecyclerView uses the platform spline fling with the device's velocity
+	// limits. Own continuous drags/flings rather than stack Chromium's physics
+	// on top of our virtual chapter window. Relative deltas survive rebasing.
+	private val scrollFling = OverScroller(context)
+	private var scrollFlingLast = 0
+	private var scrollFlingStarted = 0L
+	private var scrollFlingDistance = 0L
+	private var continuousTracker: VelocityTracker? = null
+	private var continuousPointer = -1
+	private var continuousDownX = 0f
+	private var continuousDownY = 0f
+	private var continuousLastY = 0f
+	private var continuousRemainder = 0f
+	private var continuousDragging = false
+	private var continuousConsumed = false
+	private val scrollFlingFrame = object : Runnable {
+		override fun run() {
+			if (disposed || !continuous || !ready || scrollSeekPending || hasTextSelection) {
+				stopScrollMomentum("reader state changed")
+				return
+			}
+			if (!scrollFling.computeScrollOffset()) {
+				stopScrollMomentum("completed")
+				queueSnapshot()
+				return
+			}
+			val next = scrollFling.currY
+			val dy = next - scrollFlingLast
+			scrollFlingLast = next
+			val before = scrollY
+			scrollTo(0, (before.toLong() + dy).coerceIn(0L, maxScroll().toLong()).toInt())
+			scrollFlingDistance += (scrollY - before).toLong()
+			if (dy != 0 && scrollY == before && !canScrollVertically(if (dy > 0) 1 else -1)) {
+				stopScrollMomentum("window edge")
+				queueSnapshot()
+			} else postOnAnimation(this)
+		}
+	}
+
+	fun stopScrollMomentum(reason: String = "navigation") {
+		removeCallbacks(scrollFlingFrame)
+		if (!scrollFling.isFinished) scrollFling.forceFinished(true)
+		if (scrollFlingStarted != 0L) {
+			breadcrumb("HtmlReader") { "continuous fling stop reason=$reason elapsedMs=${now()-scrollFlingStarted} distance=$scrollFlingDistance chapter=$chapter" }
+			scrollFlingStarted = 0L
+		}
+		continuousTracker?.recycle()
+		continuousTracker = null
+		continuousPointer = -1
+		continuousDragging = false
+		continuousRemainder = 0f
+	}
+
+	private fun startContinuousFling(rawVelocity: Float) {
+		val velocity = rawVelocity.coerceIn(-flingMax.toFloat(), flingMax.toFloat()).roundToInt()
+		if (abs(velocity) < flingMin || !canScrollVertically(if (velocity > 0) 1 else -1)) return
+		scrollFling.forceFinished(true)
+		scrollFlingLast = 0
+		scrollFlingStarted = now()
+		scrollFlingDistance = 0L
+		scrollFling.fling(0, 0, 0, velocity, 0, 0, -Int.MAX_VALUE / 4, Int.MAX_VALUE / 4)
+		breadcrumb("HtmlReader") { "continuous fling start chapter=$chapter raw=$rawVelocity velocity=$velocity min=$flingMin max=$flingMax friction=${ViewConfiguration.getScrollFriction()} durationMs=${scrollFling.duration} projected=${scrollFling.finalY}" }
+		postOnAnimation(scrollFlingFrame)
+	}
+
+	// Let Chromium receive a normal tap/long-press until vertical touch slop
+	// is crossed. Cancel that stream before it can start its own fling.
+	private fun continuousTouch(event: MotionEvent): Boolean {
+		when (event.actionMasked) {
+			MotionEvent.ACTION_DOWN -> {
+				stopScrollMomentum("touch")
+				continuousConsumed = false
+				continuousPointer = event.getPointerId(0)
+				continuousDownX = event.x
+				continuousDownY = event.y
+				continuousLastY = event.y
+				continuousTracker = VelocityTracker.obtain().apply { addMovement(event) }
+				return super.onTouchEvent(event)
+			}
+			MotionEvent.ACTION_POINTER_DOWN -> {
+				val consumed = continuousConsumed
+				stopScrollMomentum("multitouch")
+				continuousConsumed = consumed
+				return if (consumed) true else super.onTouchEvent(event)
+			}
+			MotionEvent.ACTION_MOVE -> {
+				continuousTracker?.addMovement(event)
+				val i = event.findPointerIndex(continuousPointer)
+				if (i < 0) return if (continuousConsumed) true else super.onTouchEvent(event)
+				val y = event.getY(i)
+				val dy = y - continuousDownY
+				if (!continuousDragging && abs(dy) > touchSlop && abs(dy) > abs(event.getX(i)-continuousDownX)) {
+					val cancel = MotionEvent.obtain(event)
+					cancel.action = MotionEvent.ACTION_CANCEL
+					super.onTouchEvent(cancel)
+					cancel.recycle()
+					continuousDragging = true
+					continuousConsumed = true
+					continuousLastY = continuousDownY + if (dy > 0f) touchSlop else -touchSlop
+					parent?.requestDisallowInterceptTouchEvent(true)
+				}
+				if (continuousDragging) {
+					val amount = continuousLastY - y + continuousRemainder
+					val pixels = amount.toInt()
+					continuousRemainder = amount - pixels
+					continuousLastY = y
+					scrollTo(0, (scrollY.toLong() + pixels).coerceIn(0L, maxScroll().toLong()).toInt())
+					return true
+				}
+			}
+			MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+				val consumed = continuousConsumed
+				val dragging = continuousDragging
+				val velocity = if (dragging && event.actionMasked == MotionEvent.ACTION_UP) {
+					continuousTracker?.addMovement(event)
+					continuousTracker?.computeCurrentVelocity(1000)
+					-(continuousTracker?.getYVelocity(continuousPointer) ?: 0f)
+				} else 0f
+				stopScrollMomentum("gesture end")
+				continuousConsumed = false
+				if (consumed) {
+					if (dragging) startContinuousFling(velocity)
+					queueSnapshot()
+					return true
+				}
+			}
+		}
+		return if (continuousConsumed) true else super.onTouchEvent(event)
+	}
+
 	private var pageAnimation: ValueAnimator? = null
 	private var pageTouchActive = false
 	private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -357,6 +488,7 @@ internal class PublisherHtmlView(
 		return super.startActionMode(object : ActionMode.Callback2() {
 			override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
 				if (!callback.onCreateActionMode(mode, menu)) return false
+				stopScrollMomentum("selection")
 				selectionMode = mode
 				selectionActions = null
 				if (paged && ready) {
@@ -700,6 +832,7 @@ internal class PublisherHtmlView(
 			if (styleRequestCount == 0) styleRequestedAt = now()
 			if (!previewActive) {
 				selectionMode?.finish()
+				stopScrollMomentum("formatting preview")
 				previewAnchor = precisePosition()
 				previewActive = true
 				cancelPageAnimation()
@@ -769,6 +902,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun applyConfiguration(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean) {
+		stopScrollMomentum("layout change")
 		val wasPreview = previewActive
 		val oldPosition = previewAnchor ?: precisePosition()
 		val old = oldPosition?.fraction ?: fraction
@@ -851,6 +985,7 @@ internal class PublisherHtmlView(
 	private var scrollBackground = android.graphics.Color.WHITE
 
 	private fun openContinuous(index: Int, position: Double, saved: PublisherReadingPosition? = null) {
+		stopScrollMomentum("chapter seek")
 		restorePosition = saved
 		capturedPosition = null
 		scrollOrigin = 0.0
@@ -1405,7 +1540,7 @@ internal class PublisherHtmlView(
 	fun step(delta: Int) {
 		if (leaveNativeZoom { step(delta) }) return
 		if (!ready || delta == 0 || chapterTransition != null) return
-		if (continuous) { scrollBy(0, (height * 0.9 * delta).roundToInt()); return }
+		if (continuous) { stopScrollMomentum("step"); scrollBy(0, (height * 0.9 * delta).roundToInt()); return }
 		if (paged) {
 			val target = pageIndex + delta
 			when {
@@ -1505,6 +1640,8 @@ internal class PublisherHtmlView(
 			verticalGesture = false
 			return super.onTouchEvent(event)
 		}
+		if (continuous && !paged && ready && !previewActive && !scrollSeekPending) return continuousTouch(event)
+		if (continuous && (!ready || scrollSeekPending || previewActive)) return true
 		if (paged && chapterTransition != null) {
 			pageTouchActive = false
 			swipe = false
@@ -1624,6 +1761,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun dispose(clearRemote: Boolean = true) {
+		stopScrollMomentum("dispose")
 		zoomCheck?.let(::removeCallbacks)
 		zoomCheck = null
 		zoomAction = null

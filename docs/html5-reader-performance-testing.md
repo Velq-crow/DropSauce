@@ -31,3 +31,23 @@ Repeat on a long illustrated EPUB and short online chapters. Compare cold and wa
 - `zoom geometry` reports external scale, visual viewport scale and DPR. These are not direct measurements of physical glyph rasterisation. Do not infer increased resolution from an external scale value alone.
 - Typography commits are debounced by 180ms; this first pass deliberately does not preview a partially repaginated document during dragging. Full-page anchor calculation is still synchronous in WebView; moving it to a lazy calculation requires careful restore testing.
 - A fully prepared adjacent live renderer and Chromium-aware high-resolution zoom are follow-up engineering tasks, not claims of this checkpoint.
+
+
+## Second performance checkpoint
+
+The next implementation adds live formatting previews (latest value, 32 ms scheduling, 180 ms final commit), a two-neighbour live paginated renderer pool, precise TTS offsets and a bounded three-utterance queue, line-local margin selection and a guarded native Chromium zoom prototype in paged mode.
+
+| Test | What to measure |
+| --- | --- |
+| Rapidly drag vertical margin, font size, line height and paragraph spacing | style preview timings while dragging; one style commit after release; compare current text anchor before/after and reopen |
+| Warm forward/back chapter turns | warm chapter start, paged ready standby=true, warm chapter hit/miss, warm chapter settled. Compare against chapter bitmap capture and chapter reveal for cold fallback. Test a large illustrated local EPUB and downloaded/online sources. |
+| Repeated turns, fast reversal, zoom during transitions | Exactly one active renderer and correct page after interruption; no history saves from standby. Check memory with Android Studio profiler/adb and test after rotating or leaving the reader. |
+| Natural TTS crossing a page mid-sentence | tts page follow anchor/from/to/lookupMs; check spoken word and visible page, not just sentence start |
+| Rapid TTS skips and speed changes | No obsolete utterance callbacks, no main-thread queue of all remaining sentences, correct final spoken position; test pause, resume, sleep timer and chapter end |
+| Natural TTS chapter handoff | tts chapter handoff textReadyMs and warm chapter hit; distinguish audio transition from visual preparation |
+| Margin drag | selection geometry stats: pointerSamples, geometry, edgeRejects; use both handles at ordinary paragraph boundaries, not only first/last line |
+| Paged zoom | native zoom requested/actual and zoom geometry: verify visual scale changes, glyph sharpness, pan bounds and return to the identical page; test navigation and formatting while zoomed |
+
+Known limitations: native zoom is experimental in paged mode; if Chromium rejects the scale it falls back to external scaling. Continuous zoom still uses the original external transform. Selection and normal progress publication are suspended during native zoom to avoid treating magnified coordinates as a different page. Range callbacks are engine dependent; sentence-start following remains the fallback. The new warm pool needs actual Android memory and compositor testing; cold or incompatible pages use the prior loader. Cosmetic selection handles are deliberately unchanged. Desktop browser tests cannot establish Android popup or compositor behaviour.
+
+Run the expanded browser suite with Playwright and the Kotlin unit tests (including SpokenTextTest). Record real Android timings before declaring parity with main.

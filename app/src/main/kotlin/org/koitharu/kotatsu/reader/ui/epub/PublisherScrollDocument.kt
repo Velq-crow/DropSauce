@@ -14,6 +14,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  doc.head.appendChild(hostStyle);
  let urls=[], titles=[], css='', bionic=false, bg='#fff', active=-1, target=null, lastHeight=0;
  let updating=false, diagnosticRestore=null, verifyLayout=false, zoomFrozen=false;
+ function zoomLocked(){return zoomFrozen||(window.visualViewport?.scale||1)>1.0001;}
  const textPosition=${PUBLISHER_TEXT_POSITION_SCRIPT};
  let decorations={},spoken=null;
  let starting=true, initialBufferPending=false, bufferScheduled=false;
@@ -24,7 +25,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    body.style.paddingBottom=last?(temporaryTail?window.innerHeight:Math.max(0,window.innerHeight-last.offsetHeight))+'px':'0px';
  }
  function extendAhead(){
-   if(zoomFrozen||starting||initialBufferPending||target||!frames.size||frames.size>=7)return;
+   if(zoomLocked()||starting||initialBufferPending||target||!frames.size||frames.size>=7)return;
    const end=Math.max(...frames.keys()),start=Math.min(...frames.keys());
    // Keep a bounded buffer in both directions to reduce transient scroll
    // range edges on fast flings; still cap the chapter window at seven frames.
@@ -203,6 +204,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    return managedResult(f,value);
  }
  function speechTarget(i,n,quote){
+   if(zoomLocked())return null;
    if(target||starting)return null;
    const f=frames.get(i);
    if(!f?._ready)return null;
@@ -211,6 +213,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    return result&&Number.isFinite(result.y)?{y:top(f)+result.y,viewportWidth:window.innerWidth}:null;
  }
  function followSpoken(){
+   if(zoomLocked())return;
    if(!spoken||target||starting)return false;
    const f=frames.get(spoken.chapter);
    if(!f?._ready)return false;
@@ -220,7 +223,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    return true;
  }
  function measure(f){
-   if(zoomFrozen||!f._ready || !f.isConnected)return;
+   if(zoomLocked()||!f._ready || !f.isConnected)return;
    try{
      const d=f.contentDocument,b=d.body;
      if(!b)return;
@@ -298,7 +301,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
          if(!a)return;
          const href=new URL(a.getAttribute('href'),d.location.href);
          const index=urls.indexOf(href.origin+href.pathname);
-         if(index<0||zoomFrozen){e.preventDefault();return;}
+         if(index<0||zoomLocked()){e.preventDefault();return;}
          e.preventDefault();
          seek(index,0);
          if(href.hash){
@@ -329,7 +332,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    if(above)scrollY(before-h);
  }
  function windowFor(i){
-   if(zoomFrozen||updating)return;
+   if(zoomLocked()||updating)return;
    updating=true;
    const lo=Math.max(0,i-1),hi=Math.min(urls.length-1,i+2);
    for(let n=lo;n<=hi;n++)create(n);
@@ -411,6 +414,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    return {y:Math.min(top(f)+coordinate,Math.max(0,root.scrollHeight-window.innerHeight)),viewportWidth:window.innerWidth};
  }
  function seek(i,fraction,saved=null){
+   if(zoomLocked())return;
    if(i<0||i>=urls.length)return;
    managedClear(managedId);
    if(!frames.has(i)){
@@ -435,7 +439,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    else if(target&&!starting)attemptSeek();
  }
  function snapshot(withAnchor=false){
-   if(zoomFrozen)return {chapter:active,ready:false,zoomFrozen:true};
+   if(zoomLocked())return {chapter:active,ready:false,zoomFrozen:true};
    if(target)attemptSeek(true);
    if(target||starting)return {chapter:target?target.index:active,fraction:target?target.fraction:0,ready:false,
      wanted:target?.wanted,coordinate:target?.coordinate,viewportWidth:window.innerWidth,chapterHeight:target?.height};
@@ -447,7 +451,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
        // Removing it sooner clamps the saved position near the end of a chapter.
        setTimeout(()=>{
          if(!initialBufferPending)return;
-         if(zoomFrozen){bufferScheduled=false;return;}
+         if(zoomLocked()){bufferScheduled=false;return;}
          if(active>=0)windowFor(active);
          initialBufferPending=false;
          updateTail();
@@ -463,7 +467,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    return position(withAnchor);
  }
  window.addEventListener('resize',()=>{
-   if(zoomFrozen)return;
+   if(zoomLocked())return;
    const size=window.innerWidth+':'+window.innerHeight;
    if(lastHeight===size)return;
    lastHeight=size;

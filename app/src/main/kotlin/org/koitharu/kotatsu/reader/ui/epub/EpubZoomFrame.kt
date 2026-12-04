@@ -43,7 +43,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 	override fun dispatchTouchEvent(event: MotionEvent): Boolean {
 		if (event.actionMasked == MotionEvent.ACTION_DOWN) onReaderInteraction?.invoke()
 		val html = activeChild() as? PublisherHtmlView
-		if (html != null && !html.hasTextSelection) {
+		if (html?.usesBrowserZoom == true && !html.hasTextSelection) {
 			// The native novel TextView still uses the existing Android
 			// scale detector; the HTML renderer owns its pinch/pan stream.
 			if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -84,7 +84,9 @@ class EpubZoomFrame @JvmOverloads constructor(
 	}
 
 	override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-		if (activeChild() is PublisherHtmlView) return htmlDoubleTap
+		val html = activeChild() as? PublisherHtmlView
+		if (html?.hasTextSelection == true) return false
+		if (html?.usesBrowserZoom == true) return htmlDoubleTap
 		return scaleDetector.isInProgress ||
 			event.pointerCount > 1 ||
 			isPanning
@@ -99,13 +101,13 @@ class EpubZoomFrame @JvmOverloads constructor(
 
 	fun zoomIn() {
 		val html = activeChild() as? PublisherHtmlView
-		if (html != null) { html.adjustBrowserZoom(ZOOM_IN_FACTOR); return }
+		if (html?.usesBrowserZoom == true) { html.adjustBrowserZoom(ZOOM_IN_FACTOR); return }
 		animateScaleTo(zoomScale * ZOOM_IN_FACTOR, width / 2f, height / 2f)
 	}
 
 	fun zoomOut() {
 		val html = activeChild() as? PublisherHtmlView
-		if (html != null) { html.adjustBrowserZoom(ZOOM_OUT_FACTOR); return }
+		if (html?.usesBrowserZoom == true) { html.adjustBrowserZoom(ZOOM_OUT_FACTOR); return }
 		animateScaleTo(zoomScale * ZOOM_OUT_FACTOR, width / 2f, height / 2f)
 	}
 
@@ -152,7 +154,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 
 	private fun applyTransform() {
 		val child = activeChild() ?: return
-		val native = child is PublisherHtmlView
+		val native = (child as? PublisherHtmlView)?.usesBrowserZoom == true
 		if (native && zoomScale == MIN_SCALE) (child as PublisherHtmlView).resetBrowserZoom()
 		child.pivotX = 0f
 		child.pivotY = 0f
@@ -207,7 +209,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 
 		override fun onDoubleTap(e: MotionEvent): Boolean {
 			val html = activeChild() as? PublisherHtmlView
-			if (html != null) {
+			if (html?.usesBrowserZoom == true) {
 				htmlDoubleTap = html.adjustBrowserZoom(1f,toggle = true)
 				return htmlDoubleTap
 			}
@@ -222,7 +224,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 			distanceX: Float,
 			distanceY: Float,
 		): Boolean {
-			if (activeChild() is PublisherHtmlView || zoomScale <= MIN_SCALE) return false
+			if ((activeChild() as? PublisherHtmlView)?.usesBrowserZoom == true || zoomScale <= MIN_SCALE) return false
 			isPanning = !isVerticalReadingMode || abs(distanceX) > abs(distanceY)
 			if (!isPanning) return false
 			panBy(distanceX, distanceY)

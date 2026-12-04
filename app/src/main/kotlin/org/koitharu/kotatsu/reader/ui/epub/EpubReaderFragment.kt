@@ -764,7 +764,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun scheduleReflow() {
-		if (publisherHtmlView != null) { updateHtmlStyle(); return }
+		if (publisherHtmlView != null) { updateHtmlStyle(debounce = true); return }
 		// settings observers fire once on subscribe, before the book is loaded; a reflow queued
 		// then would later render from an empty view and jump to the first page
 		if (chapters.isEmpty()) return
@@ -2022,7 +2022,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		renderMode(locator)
 	}
 
-	private fun updateHtmlStyle() {
+	private fun updateHtmlStyle(debounce: Boolean = false) {
 		val web = publisherHtmlView ?: return
 		val bg = "#%06X".format(backgroundColor and 0xFFFFFF)
 		val fg = "#%06X".format(foregroundColor and 0xFFFFFF)
@@ -2110,7 +2110,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 		viewBinding?.root?.setBackgroundColor(backgroundColor)
 		viewBinding?.readerContainer?.setBackgroundColor(backgroundColor)
-		web.configure(css, backgroundColor, isPagedMode, isRtlPagedMode, settings.isEpubBionicReadingEnabled)
+		web.configure(css, backgroundColor, isPagedMode, isRtlPagedMode, settings.isEpubBionicReadingEnabled, debounce = debounce)
 	}
 
 	fun showBookSearch() {

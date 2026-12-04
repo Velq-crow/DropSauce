@@ -232,5 +232,91 @@ class ReaderBrowserTests(unittest.TestCase):
         self.assertGreaterEqual(result["stats"]["rejectedBoth"], 1)
 
 
+    def test_managed_word_has_no_native_selection_and_precise_handles(self):
+        result = self.evaluate("""() => {
+            const node=document.querySelectorAll('p')[3].firstChild;
+            const r=document.createRange();r.setStart(node,9);r.setEnd(node,10);
+            const b=r.getBoundingClientRect();
+            const value=p.beginManaged(document,17,(b.left+b.right)/2,(b.top+b.bottom)/2,0,0,280);
+            return value&&{text:value.text,collapsed:getSelection().isCollapsed,
+                highlights:CSS.highlights.get('dropsauce-active-selection')?.size,
+                start:value.handles.start,end:value.handles.end,fragments:value.fragments.length};
+        }""")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["text"], "unique")
+        self.assertTrue(result["collapsed"])
+        self.assertEqual(result["highlights"], 1)
+        self.assertLess(result["start"]["x"], result["end"]["x"])
+        self.assertGreater(result["fragments"], 0)
+
+    def test_managed_drag_margin_stays_on_target_line(self):
+        result = self.evaluate("""() => {
+            const a=document.querySelectorAll('p'),node=a[5].firstChild;
+            const r=document.createRange();r.setStart(node,9);r.setEnd(node,10);
+            const b=r.getBoundingClientRect();
+            const initial=p.beginManaged(document,18,(b.left+b.right)/2,(b.top+b.bottom)/2,0,0,280);
+            if(!initial)return null;
+            const target=a[4].getBoundingClientRect();
+            const value=p.dragManaged(document,18,1,1,(target.top+target.bottom)/2,0,280);
+            return value&&{initial:initial.end.anchor,actual:value.end.anchor,text:value.text};
+        }""")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["initial"], result["actual"])
+        self.assertTrue(result["text"].startswith("Line 04"))
+        self.assertIn("\\n", result["text"])
+        self.assertNotIn("Line 00", result["text"])
+
+    def test_managed_crossing_keeps_stationary_endpoint(self):
+        result = self.evaluate("""() => {
+            const a=document.querySelectorAll('p'),node=a[5].firstChild;
+            const r=document.createRange();r.setStart(node,9);r.setEnd(node,10);
+            const b=r.getBoundingClientRect();
+            const initial=p.beginManaged(document,19,(b.left+b.right)/2,(b.top+b.bottom)/2,0,0,280);
+            if(!initial)return null;
+            const next=a[7].getBoundingClientRect(),later=a[8].getBoundingClientRect();
+            const first=p.dragManaged(document,19,1,150,(next.top+next.bottom)/2,0,280);
+            const second=p.dragManaged(document,19,1,150,(later.top+later.bottom)/2,0,280);
+            return {fixed:initial.end.anchor+1,first:first.start.anchor,second:second.start.anchor,
+                firstEnd:first.end.anchor,secondEnd:second.end.anchor};
+        }""")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["fixed"], result["first"])
+        self.assertEqual(result["fixed"], result["second"])
+        self.assertGreater(result["secondEnd"], result["firstEnd"])
+
+    def test_managed_select_all_stays_on_page_and_session_isolated(self):
+        result = self.evaluate("""() => {
+            const n=document.querySelectorAll('p')[3].firstChild,r=document.createRange();
+            r.setStart(n,9);r.setEnd(n,10);const b=r.getBoundingClientRect();
+            const initial=p.beginManaged(document,20,(b.left+b.right)/2,(b.top+b.bottom)/2,0,0,280);
+            if(!initial)return null;
+            const all=p.allManaged(document,20);
+            const stale=p.managedClear(document,19);
+            const active=CSS.highlights.has('dropsauce-active-selection');
+            const cleared=p.managedClear(document,20);
+            return {text:all.text,stale,active,cleared,remaining:CSS.highlights.has('dropsauce-active-selection')};
+        }""")
+        self.assertIsNotNone(result)
+        self.assertIn("Line 00", result["text"])
+        self.assertNotIn("Line 14", result["text"])
+        self.assertFalse(result["stale"])
+        self.assertTrue(result["active"])
+        self.assertTrue(result["cleared"])
+        self.assertFalse(result["remaining"])
+
+    def test_managed_selection_across_inline_word_runs(self):
+        self.page.evaluate("""() => {
+            document.querySelectorAll('p')[2].innerHTML='<b>uni</b>que phrase';
+            p.invalidate(document);
+        }""")
+        result = self.evaluate("""() => {
+            const n=document.querySelectorAll('p')[2].querySelector('b').firstChild;
+            const r=document.createRange();r.setStart(n,1);r.setEnd(n,2);
+            const b=r.getBoundingClientRect();
+            return p.beginManaged(document,21,(b.left+b.right)/2,(b.top+b.bottom)/2,0,0,280)?.text;
+        }""")
+        self.assertEqual(result, "unique")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

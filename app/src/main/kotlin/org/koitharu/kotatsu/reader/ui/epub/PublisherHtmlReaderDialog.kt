@@ -51,6 +51,32 @@ internal class PublisherHtmlResources(private val archives: List<File>, private 
 		return (0 until count).firstOrNull { uri.host == host(it) }
 	}
 
+	/** Read ahead only through the existing synthetic-origin resource provider. */
+	fun prefetch(uri: Uri, keepGoing: () -> Boolean): Int {
+		if (closed || !keepGoing()) return 0
+		val index = archiveIndex(uri) ?: return 0
+		val entry = safeEntry(uri.path) ?: return 0
+		val remoteEntry = remoteChapterEntry(uri)
+		if (remoteEntry != null) return remote?.prefetch(remoteEntry, keepGoing) ?: 0
+		// Imported books never fetch remote assets. Downloaded extension chapters
+		// are rewritten by response(), exactly as for a visible WebView request.
+		if (remote == null || index !in archives.indices || (archives[index] to entry) !in downloaded) return 0
+		val result = response(uri, "GET")
+		if (result.statusCode != 200) { result.data?.close(); return 0 }
+		val bytes = result.data?.use { input ->
+			val out = java.io.ByteArrayOutputStream()
+			val buffer = ByteArray(8192)
+			while (keepGoing()) {
+				val n = input.read(buffer)
+				if (n < 0) break
+				if (out.size() + n > MAX_XHTML_REPAIR_BYTES) return 0
+				out.write(buffer, 0, n)
+			}
+			out.toByteArray()
+		} ?: return 0
+		return remote.prefetchAssets(bytes, keepGoing)
+	}
+
 	fun response(uri: Uri, method: String): WebResourceResponse {
 		val index = archiveIndex(uri) ?: return error(403, "Forbidden")
 		if (method != "GET") return error(403, "Forbidden")

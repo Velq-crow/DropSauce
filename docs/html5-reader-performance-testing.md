@@ -124,3 +124,10 @@ The device log showed the first continuous pinch starting at 20:04:19.633, a top
 | Manga/manhwa/PDF/native novel reader | No changes to their existing touch/zoom paths. |
 
 Log markers: `browser zoom animation`, `browser zoom gesture end`, `browser pinch settled`, `zoom ui frame clock` (gesture number, callback count, maximum interval, gaps over 25 ms), `zoom viewport resize deferred`, and `native zoom reset`. Frame-clock gaps are UI-thread scheduling indicators, not GPU/compositor frame presentation measurements. First-time Chromium tile rasterisation may still contribute to visible stutter. Continuous zoom remains confined to the loaded chapter window and restores the pre-zoom anchor. Android build and gesture validation remain necessary.
+
+
+### Paged zoom pan containment
+
+The 20:30 device log showed zoom beginning on zero-based page 2 of 17, then panning to physical x=34450 at 2x (normal width 1080, logical range 17280, magnified range 35640). At reset it returned to page 2. Keep the original logical page and constrain the magnified horizontal viewport to its boundaries, using the live physical scroll extent to calculate scale. At 2x the allowable range for this page is x=4320..5400; at 2.5x it is x=5400..7020. Enforce on native scroll updates and coalesced scale callbacks, not through extra JavaScript polling or programmatic magnification. Vertical pan is untouched. Width changes during zoom continue to use the existing deferred-layout recovery path; the bound check is skipped until the normal-scale layout is restored.
+
+Regression: zoom in on page 3 of a multi-page chapter and drag/fling toward both adjacent pages; verify no neighbouring page can be read, in-page movement remains smooth, and zoom-out returns to page 3. Repeat at first and last pages, at intermediate scales, with double-tap and pinch, and in RTL mode. Verify continuous mode still uses its existing zoom behaviour. The `browser zoom gesture end` diagnostic now reports `pagePanClamps` for troubleshooting. The pure Kotlin bound tests are separate from Android compositor/device validation.

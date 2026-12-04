@@ -215,6 +215,8 @@ internal class PublisherHtmlView(
 				selectionActions = null
 				if (paged && ready) {
 					cancelPageAnimation()
+					velocityTracker?.recycle()
+					velocityTracker = null
 					selectionPage = pageIndex
 					pinSelectionPage()
 					evaluateJavascript("window.__dsTextPosition?.lockPage(document,$pageIndex)", null)
@@ -243,7 +245,9 @@ internal class PublisherHtmlView(
 				if (selectionMode === mode) {
 					pinSelectionPage()
 					selectionPage = null
-					if (paged && !disposed) evaluateJavascript("window.__dsTextPosition?.unlockPage(document)", null)
+					if (paged && !disposed) evaluateJavascript(
+						"(function(){const p=window.__dsTextPosition,r=p?.selectionDiagnostics(document);p?.unlockPage(document);return r;})()"
+					) { result -> breadcrumb("HtmlReader") { "selection geometry chapter=$chapter stats=$result" } }
 					selectionMode = null
 					selectionActions = null
 					selectionQuery++
@@ -383,6 +387,17 @@ internal class PublisherHtmlView(
 	private val diagnosticMode get() = if (paged) "paged" else if (continuous) "continuous" else "single-chapter"
 
 	/** Numeric reader state only: never include chapter text, quotes, URLs or headers. */
+	/** Numeric-only zoom probes; no page text or image URLs enter the log. */
+	fun diagnoseZoom(scale: Float, tx: Float, ty: Float) {
+		if (!AppLogger.isRecording || disposed || !ready) return
+		val ticket = revision
+		evaluateJavascript("(function(){const v=window.visualViewport,r=document.documentElement;return {dpr:devicePixelRatio,visualScale:v?.scale,visualWidth:v?.width,visualHeight:v?.height,innerWidth,innerHeight,rootWidth:r.clientWidth,rootHeight:r.clientHeight,scrollWidth:r.scrollWidth,scrollHeight:r.scrollHeight};})()") { result ->
+			if (!disposed && ticket == revision) breadcrumb("HtmlReader") {
+				"zoom geometry chapter=$chapter mode=$diagnosticMode scale=$scale tx=$tx ty=$ty nativeWidth=$width nativeHeight=$height hardware=$isHardwareAccelerated x=$scrollX y=$scrollY browser=$result"
+			}
+		}
+	}
+
 	fun diagnosticPosition(): String =
 		"mode=$diagnosticMode chapter=$chapter visible=$visibleChapter stable=$hasStablePosition " +
 			"seekPending=$scrollSeekPending page=$pageIndex fraction=$fraction y=$scrollY max=${maxScroll()} " +
@@ -1279,6 +1294,10 @@ internal class PublisherHtmlView(
 				pageTouchActive = false
 				if (verticalGesture) {
 					verticalGesture = false
+					velocityTracker?.recycle()
+					velocityTracker = null
+					interruptedPage?.let { settlePage(it, true) }
+					interruptedPage = null
 					if (scrollY != 0) scrollTo(scrollX, 0)
 					return true
 				}

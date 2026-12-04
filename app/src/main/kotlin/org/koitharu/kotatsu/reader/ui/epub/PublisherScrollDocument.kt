@@ -388,6 +388,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    frames.forEach(f=>{f.style.background=bg;apply(f);});
    frames.forEach(measure);
    if(!restoring&&p.ready&&!target&&!starting)seek(p.chapter,p.fraction,{anchor:p.anchor,inset:p.inset,quote:p.quote});
+   else if(target&&!starting)attemptSeek();
  }
  function snapshot(withAnchor=false){
    if(target)attemptSeek(true);

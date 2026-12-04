@@ -97,6 +97,11 @@ internal class PublisherHtmlView(
 	private var styleRequestCount = 0
 	private var styleRequestedAt = 0L
 	private var chapterOpenedAt = 0L
+	private val prefetchExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+	private var prefetchTask: java.util.concurrent.Future<*>? = null
+	private var prefetchRequest: Runnable? = null
+	@Volatile private var prefetchGeneration = 0
+	private var lastPrefetchChapter = -1
 	private fun now() = android.os.SystemClock.uptimeMillis()
 	private var bionic = false
 	private var paged = false
@@ -532,6 +537,32 @@ internal class PublisherHtmlView(
 		}
 	}
 
+	/** One worker and a small byte budget; never block a foreground page turn. */
+	private fun schedulePagedPrefetch() {
+		if (!paged || remote == null || disposed || !ready || visibleChapter == lastPrefetchChapter) return
+		prefetchRequest?.let(::removeCallbacks)
+		val index = visibleChapter
+		val task = Runnable {
+			prefetchRequest = null
+			if (disposed || !ready || !paged || visibleChapter != index) return@Runnable
+			lastPrefetchChapter = index
+			val ticket = ++prefetchGeneration
+			prefetchTask?.cancel(true)
+			val targets = listOf(index + 1, index - 1).filter { it in urls.indices }
+			prefetchTask = prefetchExecutor.submit {
+				for (neighbour in targets) {
+					val active = { ticket == prefetchGeneration && !Thread.currentThread().isInterrupted }
+					if (!active()) break
+					val started = now()
+					val assets = runCatching { epubResources.prefetch(urls[neighbour], active) }.getOrDefault(0)
+					breadcrumb("HtmlReader") { "paged prefetch index=$neighbour assets=$assets cacheBytes=${remote.preparedBytes()} elapsedMs=${now()-started}" }
+				}
+			}
+		}
+		prefetchRequest = task
+		postDelayed(task, 400L)
+	}
+
 	private fun revealInitialPosition() {
 		if (initialRestore && ready && !disposed) {
 			initialRestore = false
@@ -878,6 +909,7 @@ internal class PublisherHtmlView(
 				revealInitialPosition()
 				paintTextDecorations()
 				revealChapterWhenDrawn()
+				schedulePagedPrefetch()
 			}
 			postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
 				override fun onComplete(requestId: Long) = finish()
@@ -1273,6 +1305,11 @@ internal class PublisherHtmlView(
 	fun dispose() {
 		styleRequest?.let(::removeCallbacks)
 		styleRequest = null
+		prefetchRequest?.let(::removeCallbacks)
+		prefetchGeneration++
+		prefetchTask?.cancel(true)
+		prefetchExecutor.shutdownNow()
+		remote?.clearPrepared()
 		selectionMode?.finish()
 		selectionMode = null
 		selectionPage = null

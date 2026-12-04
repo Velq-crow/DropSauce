@@ -194,6 +194,7 @@ class ReaderActivity :
         controlDelegate = ReaderControlDelegate(resources, settings, tapGridSettings, this)
         viewBinding.zoomControl.listener = this
         viewBinding.actionsView.listener = this
+        viewBinding.actionsView.beforeChapterSheet = { stopEpubMomentum("chapter sheet") }
         viewBinding.buttonTimerFab?.setOnClickListener(this)
         viewBinding.spreadControl.root.setOnClickListener { readerManager.currentReader?.toggleWholeSpread() }
         viewBinding.spreadControl.root.magnifyWhilePressed()
@@ -384,6 +385,7 @@ class ReaderActivity :
     }
 
     override fun onPause() {
+        stopEpubMomentum("activity pause")
         super.onPause()
         viewModel.onPause()
     }
@@ -754,6 +756,7 @@ class ReaderActivity :
      * ask the user. [isPeekPreferred] (bookmarks) resolves ambiguous jumps to a silent peek.
      */
     private fun jumpToChapter(chapterId: Long, page: Int, scroll: Int, isPeekPreferred: Boolean) {
+        stopEpubMomentum("chapter jump requested")
         lifecycleScope.launch {
             when (viewModel.getChapterOpenMode(chapterId)) {
                 ChaptersPagesViewModel.ChapterOpenMode.NORMAL -> {
@@ -901,7 +904,12 @@ class ReaderActivity :
         readerManager.currentReader?.switchPageBy(delta)
     }
 
+    private fun stopEpubMomentum(reason: String) {
+        if (::readerManager.isInitialized) (readerManager.currentReader as? EpubReaderFragment)?.stopReadingMomentum(reason)
+    }
+
     override fun switchChapterBy(delta: Int) {
+        stopEpubMomentum("chapter step")
         viewModel.switchChapterBy(delta)
     }
 

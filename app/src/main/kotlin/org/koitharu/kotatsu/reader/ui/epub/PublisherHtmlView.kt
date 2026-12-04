@@ -291,7 +291,7 @@ internal class PublisherHtmlView(
 			val dy = next - scrollFlingLast
 			scrollFlingLast = next
 			val before = scrollY
-			scrollTo(0, (before.toLong() + dy).coerceIn(0L, maxScroll().toLong()).toInt())
+			scrollTo(0, PublisherScrollMotion.advance(before, dy, maxScroll()))
 			scrollFlingDistance += (scrollY - before).toLong()
 			if (dy != 0 && scrollY == before && !canScrollVertically(if (dy > 0) 1 else -1)) {
 				stopScrollMomentum("window edge")
@@ -315,8 +315,8 @@ internal class PublisherHtmlView(
 	}
 
 	private fun startContinuousFling(rawVelocity: Float) {
-		val velocity = rawVelocity.coerceIn(-flingMax.toFloat(), flingMax.toFloat()).roundToInt()
-		if (abs(velocity) < flingMin || !canScrollVertically(if (velocity > 0) 1 else -1)) return
+		val velocity = PublisherScrollMotion.velocity(rawVelocity, flingMin, flingMax)
+		if (velocity == 0 || !canScrollVertically(if (velocity > 0) 1 else -1)) return
 		scrollFling.forceFinished(true)
 		scrollFlingLast = 0
 		scrollFlingStarted = now()
@@ -367,11 +367,25 @@ internal class PublisherHtmlView(
 					val pixels = amount.toInt()
 					continuousRemainder = amount - pixels
 					continuousLastY = y
-					scrollTo(0, (scrollY.toLong() + pixels).coerceIn(0L, maxScroll().toLong()).toInt())
+					scrollTo(0, PublisherScrollMotion.advance(scrollY, pixels, maxScroll()))
 					return true
 				}
 			}
 			MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+				// An event stream can contain DOWN/UP with no intermediate MOVE.
+				// Don't let such a fast vertical gesture launch an uncapped WebView fling.
+				if (!continuousConsumed && continuousPointer >= 0 && event.actionMasked == MotionEvent.ACTION_UP &&
+					abs(event.y-continuousDownY) > touchSlop && abs(event.y-continuousDownY) > abs(event.x-continuousDownX)) {
+					val cancel = MotionEvent.obtain(event)
+					cancel.action = MotionEvent.ACTION_CANCEL
+					super.onTouchEvent(cancel)
+					cancel.recycle()
+					continuousDragging = true
+					continuousConsumed = true
+					val dy = event.y-continuousDownY
+					val pixels = (-dy + if (dy > 0f) touchSlop else -touchSlop).roundToInt()
+					scrollTo(0, PublisherScrollMotion.advance(scrollY, pixels, maxScroll()))
+				}
 				val consumed = continuousConsumed
 				val dragging = continuousDragging
 				val velocity = if (dragging && event.actionMasked == MotionEvent.ACTION_UP) {
@@ -1238,7 +1252,8 @@ internal class PublisherHtmlView(
 		val pageEndScript = PUBLISHER_PAGE_END_SCRIPT
 		val savedPosition = restorePosition
 		val savedJson = restoreJson(savedPosition, paged)
-		val cacheKey = "$visibleChapter:${layoutKey()}"
+		val requestedLayout = layoutKey()
+		val cacheKey = "$visibleChapter:$requestedLayout"
 		val cachedAnchors = if (paged) pageAnchorCache.get(cacheKey) else null
 		val cachedCount = cachedAnchors?.size ?: -1
 		pageAnchors = emptyList()
@@ -1322,7 +1337,12 @@ internal class PublisherHtmlView(
 			fun finish() {
 				if (completed || disposed || revision != ticket) return
 				completed = true
-				completedPagedLayout = layoutKey()
+				if (requestedLayout != layoutKey()) {
+					restorePosition = savedPosition?.copy(layout = "")
+					applyStyle(position)
+					return
+				}
+				completedPagedLayout = requestedLayout
 				ready = true
 				breadcrumb("HtmlReader") { "paged ready chapter=$chapter layoutMs=${now()-layoutStarted} openMs=${now()-chapterOpenedAt} pages=$pageCount standby=$warmStandby" }
 				val page = if (savedPosition?.paged == true && savedPosition.layout == layoutKey()) savedPosition.coordinate.roundToInt()

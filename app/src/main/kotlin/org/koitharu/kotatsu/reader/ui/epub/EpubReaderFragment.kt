@@ -2187,6 +2187,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				// Like native reader's removal of size/typeface spans, normalise text
 				// without flattening the book's images, SVG, tables or structure.
 				append("body :is(p,div,span,li,blockquote,td,th,h1,h2,h3,h4,h5,h6,font,pre,code){font-family:$font!important;font-size:$fontSize!important;line-height:$lineHeight!important;}")
+				if (family == "serif" && align == "justify") {
+					// Match the native serif advances before Chromium distributes leftover line width.
+					append("body p{letter-spacing:-0.005em!important;word-spacing:-0.025em!important;}")
+				}
 				// FROM_HTML_MODE_LEGACY separates paragraphs by a blank text line.
 				append("body p{margin-block-start:0!important;margin-block-end:$paragraphGap!important;text-align:$align!important;text-indent:0!important;}")
 				append("body > p:last-child{margin-block-end:0!important;}")

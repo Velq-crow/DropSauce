@@ -49,7 +49,7 @@ internal const val PUBLISHER_PAGE_END_SCRIPT = """
  }else if(!viewport.hasAttribute('data-dropsauce-viewport-created')&&!viewport.hasAttribute('data-dropsauce-original-viewport')){
    viewport.setAttribute('data-dropsauce-original-viewport',viewport.getAttribute('content')||'');
  }
- const content='width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no';
+ const content='width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=2.5,user-scalable=yes';
  if(viewport.getAttribute('content')!==content)viewport.setAttribute('content',content);
  const width=root.clientWidth;
  if(width<=0)return 0;

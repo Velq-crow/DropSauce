@@ -29,6 +29,26 @@ internal const val PUBLISHER_PAGE_END_SCRIPT = """
  root.style.setProperty('--dropsauce-native-pixel',(1/window.devicePixelRatio)+'px');
  document.getElementById('__dropsauce_page_end')?.remove();
  let viewport=document.querySelector('meta[name="viewport" i]');
+ if(!root.hasAttribute('data-dropsauce-page-links')){
+   root.setAttribute('data-dropsauce-page-links','');
+   document.addEventListener('click',event=>{
+     const link=event.target.closest?.('a[href]');
+     if(!link)return;
+     const url=new URL(link.getAttribute('href'),document.baseURI);
+     if(!url.hash||url.href.split('#')[0]!==location.href.split('#')[0])return;
+     let id;
+     try{id=decodeURIComponent(url.hash.slice(1));}catch(e){return;}
+     const rect=document.getElementById(id)?.getClientRects()[0];
+     if(!rect)return;
+     event.preventDefault();
+     if(!root.style.getPropertyValue('--dropsauce-page-width')){
+       window.scrollBy(0,rect.top-(window.innerHeight-Math.min(rect.height,window.innerHeight))/2);
+       return;
+     }
+     const w=root.clientWidth;
+     if(w>0)window.scrollTo(Math.floor((rect.left+window.scrollX+1)/w)*w,0);
+   });
+ }
  if(!paged){
    root.style.removeProperty('--dropsauce-page-height');
    root.style.removeProperty('--dropsauce-page-width');
@@ -57,23 +77,6 @@ internal const val PUBLISHER_PAGE_END_SCRIPT = """
  const height=nativeWidth>0&&nativeHeight>0?Math.floor(width*nativeHeight/nativeWidth):root.clientHeight;
  root.style.setProperty('--dropsauce-page-width',width+'px','important');
  root.style.setProperty('--dropsauce-page-height',Math.max(1,height)+'px','important');
- if(!root.hasAttribute('data-dropsauce-page-links')){
-   root.setAttribute('data-dropsauce-page-links','');
-   document.addEventListener('click',event=>{
-     if(!root.style.getPropertyValue('--dropsauce-page-width'))return;
-     const link=event.target.closest?.('a[href]');
-     if(!link)return;
-     const url=new URL(link.getAttribute('href'),document.baseURI);
-     if(!url.hash||url.href.split('#')[0]!==location.href.split('#')[0])return;
-     let id;
-     try{id=decodeURIComponent(url.hash.slice(1));}catch(e){return;}
-     const rect=document.getElementById(id)?.getClientRects()[0];
-     if(!rect)return;
-     event.preventDefault();
-     const w=root.clientWidth;
-     if(w>0)window.scrollTo(Math.floor((rect.left+window.scrollX+1)/w)*w,0);
-   });
- }
  const count=Math.max(1,Math.ceil((root.scrollWidth-1)/width));
  const marker=document.createElementNS('http://www.w3.org/1999/xhtml','div');
  marker.id='__dropsauce_page_end';

@@ -2133,7 +2133,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val marginPx = (effectiveHorizontalPadding * metrics.density).toInt()
 		val margin = cssLength(marginPx)
 		val publisher = settings.isEpubPublisherStyleEnabled
-		web.useReaderTextSize(!publisher)
 		val bookId = viewModel.getMangaOrNull()?.id
 		val showChapterTitles = bookId?.let(settings::isEpubChapterTitleEnabled) == true
 		val family = settings.epubFontFamily.substringBefore(',').trim().trim('\'', '"')
@@ -2177,7 +2176,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				append("body a{text-decoration:underline!important;}")
 			}
 			append("body a[data-dropsauce-inline-note]{color:$linkColor!important;text-decoration:underline!important;}")
-			if (!publisher) {
+			if (publisher) {
+				// main uses a serif TextView baseline and retains explicit spans from the book.
+				append("body{font-family:serif!important;font-size:$fontSize!important;line-height:${linePx / fontPx}!important;text-align:$align;}")
+				append("body p{margin-block-start:0;margin-block-end:$paragraphGap;}")
+				append("body > p:last-child{margin-block-end:0;}")
+			} else {
 				append("@font-face{font-family:DropSauceCustom;src:url('/" + PublisherHtmlResources.CUSTOM_FONT_PATH + "?v=" + settings.epubCustomFontRevision + "')}")
 				append("body{font-family:$font!important;font-size:$fontSize!important;line-height:$lineHeight!important;}")
 				// Like native reader's removal of size/typeface spans, normalise text
@@ -2198,7 +2202,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				if (!publisher) append("body :is(p,div,section,article){break-inside:auto!important;orphans:1!important;widows:1!important;}")
 				append("body :is(img,svg,video,canvas){max-width:100%!important;max-width:min(100%,calc(var(--dropsauce-page-width,100vw) - 8px))!important;max-height:calc(var(--dropsauce-page-height,100vh) - $top - $bottom - 8px)!important;break-inside:avoid;}")
 				append("body :is(table,figure){max-width:100%!important;break-inside:avoid;}")
-			} else if (!publisher) {
+			} else {
 				// The native scrolling chapter TextView uses 20dp top / 36dp bottom.
 				append("body{box-sizing:border-box!important;margin:0!important;padding:${cssLength((20 * metrics.density).toInt())} $margin ${cssLength((36 * metrics.density).toInt())}!important;}")
 			}

@@ -344,7 +344,12 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    if(saved){
      if(saved.fragment){
        const el=f.contentDocument.getElementById(saved.fragment);
-       if(el){coordinate=el.getBoundingClientRect().top;matched=true;}
+       if(el){
+         const rect=el.getBoundingClientRect();
+         coordinate=rect.top-(window.innerHeight-Math.min(rect.height,window.innerHeight))/2;
+         // A target near the start of a mounted chapter may share the viewport with its predecessor.
+         return Math.max(-top(f),Math.min(h,coordinate));
+       }
      }else if(saved.exact&&Number.isFinite(saved.coordinate)){coordinate=saved.coordinate;matched=true;}
      else if(saved.anchor>=0){
        try{

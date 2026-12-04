@@ -537,15 +537,7 @@ internal class PublisherHtmlView(
 		speechQuery++
 		if (paged && ready) scrollTo(pageOffset(pageIndex), 0)
 	}
-	private val publisherTextZoom = settings.textZoom
-
-	fun useReaderTextSize(enabled: Boolean) {
-		val zoom = if (enabled) 100 else publisherTextZoom
-		if (settings.textZoom != zoom) settings.textZoom = zoom
-	}
-
 	fun prepareLike(source: PublisherHtmlView) {
-		settings.textZoom = source.settings.textZoom
 		configure(source.css, source.scrollBackground, source.paged, source.rtl, source.bionic)
 	}
 	fun matchesConfiguration(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean): Boolean =
@@ -781,6 +773,7 @@ internal class PublisherHtmlView(
 			builtInZoomControls = false
 			displayZoomControls = false
 			useWideViewPort = false
+			textZoom = 100 // Reader CSS already includes the Android sp scale.
 		}
 		webViewClient = object : WebViewClient() {
 			override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =

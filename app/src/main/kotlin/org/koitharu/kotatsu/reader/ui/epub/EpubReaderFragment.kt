@@ -1490,6 +1490,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 	}
 
+	internal fun onHtmlContentLongPress(rawX: Float, rawY: Float): Boolean {
+		if (isTtsPickMode || viewModel.isHighlightPicking.value) return false
+		return publisherHtmlView?.beginManagedSelection(rawX,rawY) == true
+	}
+
+	internal fun dispatchHtmlSelectionDrag(event: android.view.MotionEvent): Boolean =
+		publisherHtmlView?.dispatchManagedSelectionTouch(event) == true
+
 	/** Intercept only text-tool taps; ordinary taps retain the reader's tap-grid behaviour. */
 	fun onHtmlContentTap(rawX: Float, rawY: Float, onMiss: () -> Unit): Boolean {
 		val web = publisherHtmlView ?: return false
@@ -1498,6 +1506,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val x = rawX - origin[0]
 		val y = rawY - origin[1]
 		if (x < 0 || y < 0 || x >= web.width || y >= web.height) return false
+		if (web.dismissManagedSelection()) return true
 		if (web.hasTextSelection) return true
 		val speak = isTtsPickMode
 		val pick = viewModel.isHighlightPicking.value
@@ -2129,7 +2138,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val css = buildString {
 			append("html{background-color:$bg!important;color:$fg!important;color-scheme:" + (if (dark) "dark}" else "light}"))
 			append("body{background-color:$bg!important;color:$fg!important;}")
-			append("::selection{background-color:$selectionCss!important;}")
+			append("::selection{background-color:$selectionCss!important;}::highlight(dropsauce-active-selection){background-color:$selectionCss;}")
 			val decorationColor = "#%06X%02X".format(highlightColor and 0xFFFFFF, Color.alpha(highlightColor))
 			append("::highlight(dropsauce-bookmark){background-color:$decorationColor;}::highlight(dropsauce-spoken){background-color:$decorationColor;}")
 			append(PUBLISHER_HIDE_COMMENT_FOOTER_CSS)

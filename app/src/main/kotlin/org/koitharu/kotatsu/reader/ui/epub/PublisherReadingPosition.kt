@@ -593,26 +593,59 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    if(!hit||hit.startContainer.nodeType!==3)return null;
    const idx=index(d),item=idx.byNode.get(hit.startContainer);
    if(!item)return null;
-   const node=hit.startContainer,offset=Math.min(node.length-1,hit.startOffset),raw=node.nodeValue;
+   const node=hit.startContainer,offset=Math.min(node.length-1,hit.startOffset);
    const rect=caretRect(d,node,offset);
    if(!rect||x<rect.left-12||x>rect.right+12||y<rect.top-6||y>rect.bottom+6)return null;
-   let a=offset,b=offset+1;
+   // Include adjoining inline text runs (e.g. bionic bold prefixes).
+   // Segment around the hit within the nearest block without scanning the
+   // whole chapter or treating separate paragraphs as one word.
+   const blockOf=n=>n.parentElement.closest('p,div,section,article,li,blockquote,h1,h2,h3,h4,h5,h6,pre,td,th')||d.body;
+   const block=blockOf(node),walker=d.createTreeWalker(block,NodeFilter.SHOW_TEXT);
+   const runs=[node];let leftLength=0,rightLength=0;
+   walker.currentNode=node;
+   while(leftLength<128&&runs.length<16){
+     const prev=walker.previousNode();
+     if(!prev||blockOf(prev)!==block||!idx.byNode.has(prev))break;
+     const between=d.createRange();between.setStart(prev,prev.length);between.setEnd(runs[0],0);
+     if(between.cloneContents().querySelector('br,hr,img'))break;
+     runs.unshift(prev);leftLength+=prev.length;
+     if(/\s$/.test(prev.nodeValue))break;
+   }
+   walker.currentNode=node;
+   while(rightLength<128&&runs.length<32){
+     const next=walker.nextNode();
+     if(!next||blockOf(next)!==block||!idx.byNode.has(next))break;
+     const between=d.createRange();between.setStart(runs[runs.length-1],runs[runs.length-1].length);between.setEnd(next,0);
+     if(between.cloneContents().querySelector('br,hr,img'))break;
+     runs.push(next);rightLength+=next.length;
+     if(/^\s/.test(next.nodeValue))break;
+   }
+   const combined=runs.map(n=>n.nodeValue).join(''),hitOffset=leftLength+offset;
+   let a=hitOffset,b=hitOffset+1;
    if(typeof Intl.Segmenter==='function'){
-     const segments=new Intl.Segmenter(undefined,{granularity:'word'}).segment(raw);
-     const part=segments.containing(offset);
+     const segments=new Intl.Segmenter(undefined,{granularity:'word'}).segment(combined);
+     const part=segments.containing(hitOffset);
      if(part?.isWordLike){a=part.index;b=a+part.segment.length;}
      else{
-       const glyph=new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(raw).containing(offset);
+       const glyph=new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(combined).containing(hitOffset);
        if(glyph){a=glyph.index;b=a+glyph.segment.length;}
      }
    }else{
-     while(a>0&&!/\s/.test(raw[a-1]))a--;
-     while(b<raw.length&&!/\s/.test(raw[b]))b++;
+     while(a>0&&!/\s/.test(combined[a-1]))a--;
+     while(b<combined.length&&!/\s/.test(combined[b]))b++;
    }
    const bounds=managedBounds(d,page);
    if(!bounds)return null;
-   const start=bounds.comparePoint(node,a)<0?[bounds.startContainer,bounds.startOffset]:[node,a];
-   const end=bounds.comparePoint(node,b)>0?[bounds.endContainer,bounds.endOffset]:[node,b];
+   function at(n,end){
+     for(const run of runs){
+       if(n<run.length||(end&&n===run.length))return [run,n];
+       n-=run.length;
+     }
+     const last=runs[runs.length-1];return [last,last.length];
+   }
+   const first=at(a,false),last=at(b,true);
+   const start=bounds.comparePoint(...first)<0?[bounds.startContainer,bounds.startOffset]:first;
+   const end=bounds.comparePoint(...last)>0?[bounds.endContainer,bounds.endOffset]:last;
    const range=d.createRange();range.setStart(...start);range.setEnd(...end);
    if(!rangeValue(d,range))return null;
    managedClear(d,null);clearSelection(d);unlockPage(d);

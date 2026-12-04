@@ -121,6 +121,8 @@ internal class PublisherHtmlView(
 	private var zoomRecoveryAttempts = 0
 	private var continuousZoomRecoveryVerified = false
 	private var browserTouchStarted = false
+	private var browserZoomAnimator: ValueAnimator? = null
+	private var zoomLayoutDirty = false
 
 	val isHtmlZoomActive: Boolean get() = nativeZoom != null || zoomRecoveryPosition != null
 	val usesBrowserZoom: Boolean get() = paged || continuous
@@ -129,8 +131,8 @@ internal class PublisherHtmlView(
 
 	private fun setBrowserZoomEnabled(enabled: Boolean) {
 		settings.displayZoomControls = false
-		settings.builtInZoomControls = enabled
-		settings.setSupportZoom(enabled)
+		if (settings.builtInZoomControls != enabled) settings.builtInZoomControls = enabled
+		if (settings.supportZoom() != enabled) settings.setSupportZoom(enabled)
 	}
 
 	private fun beginBrowserZoom(): NativeZoom? {
@@ -139,6 +141,12 @@ internal class PublisherHtmlView(
 		val saved = precisePosition()?.copy(fraction = fraction) ?: return null
 		val pages = if (paged) logicalPages ?: return null else null
 		stopScrollMomentum("browser zoom")
+		prefetchRequest?.let(::removeCallbacks)
+		prefetchRequest = null
+		prefetchGeneration++
+		prefetchTask?.cancel(true)
+		lastPrefetchChapter = -1
+		pageResizeGeneration++
 		parkForBoundary()
 		velocityTracker?.recycle()
 		velocityTracker = null
@@ -165,7 +173,7 @@ internal class PublisherHtmlView(
 		val base = state.target?.toDouble() ?: state.actual
 		val target = if (toggle) (if (base > 1.01) 1f else 2f)
 			else (base*multiplier).toFloat().coerceIn(1f,2.5f)
-		requestBrowserScale(state,target)
+		animateBrowserScale(state,target)
 		return true
 	}
 
@@ -173,7 +181,59 @@ internal class PublisherHtmlView(
 		nativeZoom?.let { requestBrowserScale(it,1f) }
 	}
 
+	private fun cancelBrowserZoomAnimation() {
+		val old = browserZoomAnimator
+		browserZoomAnimator = null
+		old?.cancel()
+	}
+
+	// Animate discrete zoom requests on the display clock without querying JS
+	// on every frame. Pinches cancel this animation and stay browser-owned.
+	private fun animateBrowserScale(state: NativeZoom,target: Float) {
+		cancelBrowserZoomAnimation()
+		zoomCheck?.let(::removeCallbacks)
+		zoomCheck = null
+		state.target = target
+		state.attempts = 0
+		state.unitSamples = 0
+		val generation = ++state.generation
+		readVisualScale { measured ->
+			if (disposed || nativeZoom !== state || state.touchActive || generation != state.generation) return@readVisualScale
+			val start = measured.takeIf { it.isFinite() && it > 0 } ?: state.actual
+			state.actual = start
+			if (PublisherZoomGeometry.reached(start,target)) {
+				updateNativeZoom(state)
+				return@readVisualScale
+			}
+			var requested = start
+			val animation = ValueAnimator.ofFloat(start.toFloat(),target).apply {
+				duration = 220L
+				interpolator = android.view.animation.DecelerateInterpolator()
+				addUpdateListener {
+					if (nativeZoom !== state || state.touchActive || generation != state.generation) return@addUpdateListener
+					val next = (it.animatedValue as Float).toDouble()
+					if (kotlin.math.abs(next-requested) >= 0.005 || it.animatedFraction >= 1f) {
+						if (runCatching { zoomBy((next/requested).toFloat().coerceIn(0.01f,100f)) }.isSuccess) requested = next
+					}
+				}
+				addListener(object : android.animation.AnimatorListenerAdapter() {
+					override fun onAnimationEnd(animation: android.animation.Animator) {
+						if (browserZoomAnimator !== animation) return
+						browserZoomAnimator = null
+						if (!disposed && nativeZoom === state && generation == state.generation) {
+							scheduleZoomCheck(state,40L)
+						}
+					}
+				})
+			}
+			browserZoomAnimator = animation
+			breadcrumb("HtmlReader") { "browser zoom animation chapter=$chapter from=$start target=$target durationMs=220" }
+			animation.start()
+		}
+	}
+
 	private fun requestBrowserScale(state: NativeZoom,target: Float) {
+		cancelBrowserZoomAnimation()
 		zoomCheck?.let(::removeCallbacks)
 		zoomCheck = null
 		state.target = target
@@ -190,7 +250,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun scheduleZoomCheck(state: NativeZoom, delay: Long = 60L) {
-		if (disposed || nativeZoom !== state || state.touchActive || zoomCheck != null) return
+		if (disposed || nativeZoom !== state || state.touchActive || browserZoomAnimator != null || zoomCheck != null) return
 		val check = Runnable {
 			zoomCheck = null
 			updateNativeZoom(state)
@@ -200,13 +260,13 @@ internal class PublisherHtmlView(
 	}
 
 	private fun updateNativeZoom(state: NativeZoom) {
-		if (disposed || nativeZoom !== state || state.touchActive || state.verifying || zoomCheck != null) return
+		if (disposed || nativeZoom !== state || state.touchActive || browserZoomAnimator != null || state.verifying || zoomCheck != null) return
 		state.verifying = true
 		val generation = state.generation
 		readVisualScale { measured ->
 			if (disposed || nativeZoom !== state) return@readVisualScale
 			state.verifying = false
-			if (state.touchActive) return@readVisualScale
+			if (state.touchActive || browserZoomAnimator != null) return@readVisualScale
 			if (generation != state.generation) { updateNativeZoom(state); return@readVisualScale }
 			if (measured.isFinite() && measured > 0) state.actual = measured
 			val target = state.target
@@ -270,15 +330,21 @@ internal class PublisherHtmlView(
 			scrollTo(state.baseX,0)
 		}
 		nativeZoom = null
-		setBrowserZoomEnabled(false)
+		setBrowserZoomEnabled(usesBrowserZoom)
 		breadcrumb("HtmlReader") { "native zoom reset chapter=$chapter actual=${state.actual} page=$settledPage pages=$pageCount range=${maxScroll()}" }
 		if (continuous) {
 			// Keep navigation deferred until the unzoomed anchor seek settles.
+			zoomLayoutDirty = false
 			zoomRecoveryPosition = state.position
 			continuousZoomRecoveryVerified = true
 			zoomAction = action
 			evaluateJavascript("window.dsReader?.freezeZoom(false)",null)
 			openContinuous(state.chapter,state.position.fraction,state.position)
+		} else if (zoomLayoutDirty) {
+			zoomLayoutDirty = false
+			restorePosition = state.position.copy(layout = "")
+			applyStyle(state.position.fraction)
+			if (action != null) zoomAction = action
 		} else if (action != null) {
 			val ticket = revision
 			action()
@@ -293,6 +359,7 @@ internal class PublisherHtmlView(
 		if (disposed || nativeZoom !== state) return
 		zoomCheck?.let(::removeCallbacks)
 		zoomCheck = null
+		zoomLayoutDirty = false
 		zoomRecoveryPosition = state.position
 		zoomRecoveryAttempts = 0
 		continuousZoomRecoveryVerified = false
@@ -327,6 +394,7 @@ internal class PublisherHtmlView(
 		val state = nativeZoom ?: return true
 		when (event.actionMasked) {
 			MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+				cancelBrowserZoomAnimation()
 				if (!state.touchActive) { state.gestureStarted = now(); state.gestureSamples = 0 }
 				state.touchActive = true
 				state.target = null
@@ -355,15 +423,9 @@ internal class PublisherHtmlView(
 		val wasStarted = browserTouchStarted
 		beginBrowserZoom() ?: return false
 		parent?.requestDisallowInterceptTouchEvent(true)
-		// Zoom support was disabled on the original DOWN. Restart Chromium's
-		// detector with one real surviving pointer and the new settings, then
-		// forward the unmodified POINTER_DOWN and subsequent samples.
-		if (wasStarted) {
-			val cancel = MotionEvent.obtain(event)
-			cancel.action = MotionEvent.ACTION_CANCEL
-			super.onTouchEvent(cancel)
-			cancel.recycle()
-		}
+		// Zoom is already enabled before DOWN. Preserve the original stream
+		// unless a one-finger page/scroll gesture has already cancelled it.
+		if (wasStarted) return browserTouch(event)
 		val i = if (event.actionIndex == 0) 1 else 0
 		val properties = MotionEvent.PointerProperties().also { event.getPointerProperties(i,it) }
 		val coords = MotionEvent.PointerCoords().also { event.getPointerCoords(i,it) }
@@ -1094,6 +1156,7 @@ internal class PublisherHtmlView(
 	// document and its reading anchor valid until the latest request commits.
 	fun configure(style: String, background: Int, paginated: Boolean, rightToLeft: Boolean, boldPrefixes: Boolean,
 		debounce: Boolean = false) {
+		if (matchesConfiguration(style,background,paginated,rightToLeft,boldPrefixes)) return
 		if (leaveNativeZoom { configure(style, background, paginated, rightToLeft, boldPrefixes, debounce) }) return
 		styleRequest?.let(::removeCallbacks)
 		styleRequest = null
@@ -1200,7 +1263,7 @@ internal class PublisherHtmlView(
 		}
 		css = style
 		paged = paginated
-		setBrowserZoomEnabled(false)
+		setBrowserZoomEnabled(usesBrowserZoom)
 		rtl = rightToLeft
 		bionic = boldPrefixes
 		isHorizontalScrollBarEnabled = false
@@ -2030,7 +2093,13 @@ internal class PublisherHtmlView(
 		val standbyBoundary = if (position >= .5) 1.0 else 0.0
 		if (w != oldw || h != oldh) managedSelection?.clear()
 		super.onSizeChanged(w, h, oldw, oldh)
-		if (leaveNativeZoom { if (!continuous && documentReady && !disposed) { restorePosition = exact; applyStyle(position) } }) return
+		if (isHtmlZoomActive) {
+			if (w != oldw || h != oldh) {
+				zoomLayoutDirty = true
+				breadcrumb("HtmlReader") { "zoom viewport resize deferred chapter=$chapter old=${oldw}x$oldh new=${w}x$h" }
+			}
+			return
+		}
 		if (!paged || !documentReady || disposed || w <= 0 || h <= 0 || (w == oldw && h == oldh)) return
 		cancelChapterTransition()
 		val generation = ++pageResizeGeneration
@@ -2190,6 +2259,7 @@ internal class PublisherHtmlView(
 		managedSelection?.clear()
 		managedSelection = null
 		stopScrollMomentum("dispose")
+		cancelBrowserZoomAnimation()
 		zoomCheck?.let(::removeCallbacks)
 		zoomCheck = null
 		zoomAction = null

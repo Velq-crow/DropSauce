@@ -164,6 +164,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private var nativeTextToolsRequested = false
 	private var htmlFollowedPosition: ReaderTts.Position? = null
 	private var htmlFollowedView: PublisherHtmlView? = null
+	private var htmlSpokenAnchor: PublisherTextAnchor? = null
+	private var htmlTtsPrefetch: Job? = null
 	private var htmlDecorationsDirty = true
 	private val htmlTextMaps = android.util.LruCache<Int, PublisherNativeTextMap>(7)
 	private var htmlNavigationVersion = Long.MIN_VALUE
@@ -277,6 +279,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		settings.observeAsFlow(AppSettings.KEY_EPUB_CHAPTER_DIVIDER) { isEpubChapterDividerEnabled }
 			.observe(viewLifecycleOwner) { verticalView?.invalidate(); updateHtmlStyle() }
 		tts.position.observe(viewLifecycleOwner) { onTtsPositionChanged(it) }
+		tts.spokenPosition.observe(viewLifecycleOwner) { followHtmlSpeech(it) }
 		tts.chapterFinished.observe(viewLifecycleOwner) { onTtsChapterFinished(it) }
 	}
 
@@ -297,6 +300,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		loadChapterForTts(chapter) { text ->
 			tts.setChapter(chapter, text)
 			tts.play(paragraphStart(text, offset))
+			prepareNextSpeechChapter(chapter)
 		}
 	}
 
@@ -312,11 +316,32 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (next > chapters.lastIndex) {
 			return
 		}
+		val started = android.os.SystemClock.uptimeMillis()
 		loadChapterForTts(next) { text ->
+			if (!tts.isAttached || tts.position.value?.chapter != chapter) return@loadChapterForTts
+			breadcrumb("HtmlReader") { "tts chapter handoff from=$chapter to=$next textReadyMs=${android.os.SystemClock.uptimeMillis()-started}" }
 			goTo(Locator(next, 0), smooth = true)
 			tts.setChapter(next, text)
 			tts.play(0)
+			prepareNextSpeechChapter(next)
 		}
+	}
+
+	private fun prepareNextSpeechChapter(chapter: Int) {
+		if (publisherHtmlView == null) return
+		val next = ((chapter + 1)..chapters.lastIndex).firstOrNull { !chapters[it].isTableOfContents } ?: return
+		htmlTtsPrefetch?.cancel()
+		htmlTtsPrefetch = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) { ensureHtmlTextLength(next) }
+	}
+
+	private fun followHtmlSpeech(position: ReaderTts.SpokenPosition?) {
+		val web = publisherHtmlView ?: return
+		if (position == null || position.chapter != web.chapter || htmlNavigationPending || !web.hasStablePosition || web.hasTextSelection) return
+		val map = htmlTextMaps.get(position.chapter) ?: return
+		val anchor = map.anchorAt(position.offset)
+		if (anchor.index < 0 || anchor == htmlSpokenAnchor) return
+		htmlSpokenAnchor = anchor
+		web.followSpeechAnchor(anchor)
 	}
 
 	private fun loadChapterForTts(index: Int, onLoaded: (String) -> Unit) {
@@ -342,6 +367,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		(ttsHighlightHost?.text as? Spannable)?.removeSpan(ttsHighlightSpan)
 		ttsHighlightHost = null
 		htmlFollowedPosition = null
+		htmlSpokenAnchor = null
 		htmlDecorationsDirty = true
 		publisherHtmlView?.let { web ->
 			if (nativeTextToolsRequested) return@let
@@ -1540,7 +1566,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			!web.hasTextSelection && (htmlFollowedPosition != position || htmlFollowedView !== web)) {
 			htmlFollowedPosition = position
 			htmlFollowedView = web
-			web.followSpoken()
+			val precise = tts.spokenPosition.value
+			if (precise?.chapter == position.chapter && precise.index == position.index) followHtmlSpeech(precise)
+			else web.followSpoken()
 		}
 	}
 
@@ -2005,6 +2033,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		htmlProgressJob?.cancel()
 		htmlProgressJob = null
 		htmlLoadingChapter = -1
+		htmlTtsPrefetch?.cancel()
+		htmlTtsPrefetch = null
+		htmlSpokenAnchor = null
 		htmlFollowedView = null
 		htmlFollowedPosition = null
 		htmlDecorationsDirty = true

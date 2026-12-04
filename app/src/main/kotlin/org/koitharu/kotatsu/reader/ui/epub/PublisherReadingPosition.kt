@@ -262,7 +262,7 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const first=lo;
    hi=idx.text.length;
    while(lo<hi){const m=(lo+hi)>>>1,c=character(idx,m);if(limits.comparePoint(c.node,c.offset+1)>0)hi=m;else lo=m+1;}
-   const lines=[];
+   const lines=[],directions=new Map();
    // Bound work for unusually dense or malformed pages.
    for(let k=first;k<lo&&k-first<12000;k++){
      const c=character(idx,k);
@@ -277,7 +277,8 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
      const y=(rect.top+rect.bottom)/2;
      let row=lines.find(r=>Math.abs(r.y-y)<=Math.max(2,Math.min(r.height,rect.height)*.4));
      if(!row){row={y,height:rect.height,carets:[]};lines.push(row);}
-     const rtl=d.defaultView.getComputedStyle(c.node.parentElement).direction==='rtl';
+     let rtl=directions.get(c.node);
+     if(rtl===undefined){rtl=d.defaultView.getComputedStyle(c.node.parentElement).direction==='rtl';directions.set(c.node,rtl);}
      row.carets.push({x:rtl?rect.right:rect.left,node:c.node,offset:c.offset});
      row.carets.push({x:rtl?rect.left:rect.right,node:c.node,offset:c.offset+length});
    }
@@ -505,6 +506,19 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    range.setStart(a.node,a.offset);range.setEnd(b.node,b.offset+1);return range;
  }
  function managedCaret(d,state,x,y,top,height){
+   // Ordinary in-text drags use the browser's precise caret when its glyph
+   // is actually on the touched line. Only blank space needs line indexing.
+   const hit=d.caretRangeFromPoint?.(x,y);
+   if(hit&&hit.startContainer.nodeType===3){
+     const node=hit.startContainer,raw=node.nodeValue;
+     let offset=hit.startOffset;
+     if(offset>0&&offset<node.length&&/[\uDC00-\uDFFF]/.test(raw[offset])&&/[\uD800-\uDBFF]/.test(raw[offset-1]))offset--;
+     for(const k of [offset,offset-1]){
+       if(k<0||k>=node.length)continue;
+       const b=caretRect(d,node,k);
+       if(b&&y>=b.top-2&&y<=b.bottom+2&&x>=b.left-2&&x<=b.right+2&&state.bounds.comparePoint(node,offset)===0)return [node,offset];
+     }
+   }
    const w=d.defaultView,key=[w.scrollX,w.scrollY,top,height].join(':');
    if(!state.hit||state.hit.key!==key){
      const bounds=visibleManagedBounds(d,state,top,height);

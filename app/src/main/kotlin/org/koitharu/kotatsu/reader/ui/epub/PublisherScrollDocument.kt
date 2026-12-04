@@ -25,8 +25,11 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  }
  function extendAhead(){
    if(starting||initialBufferPending||target||!frames.size||frames.size>=7)return;
-   const end=Math.max(...frames.keys());
-   if(end+1<urls.length&&body.scrollHeight-window.scrollY<window.innerHeight*1.5)create(end+1);
+   const end=Math.max(...frames.keys()),start=Math.min(...frames.keys());
+   // Keep a bounded buffer in both directions to reduce transient scroll
+   // range edges on fast flings; still cap the chapter window at seven frames.
+   if(end+1<urls.length&&body.scrollHeight-window.scrollY<window.innerHeight*3)create(end+1);
+   if(frames.size<7&&start>0&&window.scrollY<window.innerHeight*2)create(start-1);
  }
  function top(f){return f.getBoundingClientRect().top+window.scrollY;}
  function scrollY(y){window.scrollTo(0,Math.max(0,y));}

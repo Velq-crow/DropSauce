@@ -1527,7 +1527,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (x < 0 || y < 0 || x >= web.width || y >= web.height) return false
 		if (web.isHtmlZoomActive) return true
 		if (web.dismissManagedSelection()) return true
-		if (web.hasTextSelection) return true
+		if (web.hasTextSelection || web.tappedHtmlLink) return true
 		val speak = isTtsPickMode
 		val pick = viewModel.isHighlightPicking.value
 		val nearby = chapters.getOrNull(web.chapter)?.id
@@ -2120,8 +2120,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val fg = "#%06X".format(foregroundColor and 0xFFFFFF)
 		// The native selection uses TextView's themed highlightColor, not the
 		// separate persistent bookmark/TTS highlight colour.
-		val selection = AppCompatTextView(ContextThemeWrapper(requireContext(),
-			R.style.ThemeOverlay_Kotatsu_EpubSelectableText)).highlightColor
+		val themedText = AppCompatTextView(ContextThemeWrapper(requireContext(),
+			R.style.ThemeOverlay_Kotatsu_EpubSelectableText))
+		val selection = themedText.highlightColor
+		val linkColor = "#%06X".format((themedText.linkTextColors?.defaultColor ?: foregroundColor) and 0xFFFFFF)
 		val selectionCss = "#%06X%02X".format(selection and 0xFFFFFF, Color.alpha(selection))
 		val dark = ColorUtils.calculateLuminance(backgroundColor) < .5
 		val metrics = resources.displayMetrics
@@ -2174,6 +2176,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				append("body :is(p,div,span,section,article,blockquote,li,td,th,h1,h2,h3,h4,h5,h6,em,strong,a){color:$fg!important;background-color:transparent!important;}")
 				append("body a{text-decoration:underline!important;}")
 			}
+			append("body a[data-dropsauce-inline-note]{color:$linkColor!important;text-decoration:underline!important;}")
 			if (!publisher) {
 				append("@font-face{font-family:DropSauceCustom;src:url('/" + PublisherHtmlResources.CUSTOM_FONT_PATH + "?v=" + settings.epubCustomFontRevision + "')}")
 				append("body{font-family:$font!important;font-size:$fontSize!important;line-height:$lineHeight!important;}")

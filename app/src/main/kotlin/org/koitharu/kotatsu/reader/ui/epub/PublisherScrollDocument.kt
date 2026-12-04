@@ -304,15 +304,9 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
          const index=urls.indexOf(href.origin+href.pathname);
          if(index<0||zoomLocked()){e.preventDefault();return;}
          e.preventDefault();
-         seek(index,0);
-         if(href.hash){
-           const frame=frames.get(index);
-           const go=()=>{
-             try{const el=frame.contentDocument.getElementById(decodeURIComponent(href.hash.slice(1)));
-             if(el)scrollY(top(frame)+el.getBoundingClientRect().top);}catch(e){}
-           };
-           if(frame?._ready)go();else frame?.addEventListener('load',go,{once:true});
-         }
+         let fragment='';
+         try{fragment=decodeURIComponent(href.hash.slice(1));}catch(e){return;}
+         seek(index,0,fragment?{fragment}:null);
        },true);
        measure(f);
      }catch(e){}
@@ -348,7 +342,10 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
    let coordinate=Math.max(0,h*t.fraction),matched=false;
    const saved=t.position;
    if(saved){
-     if(saved.exact&&Number.isFinite(saved.coordinate)){coordinate=saved.coordinate;matched=true;}
+     if(saved.fragment){
+       const el=f.contentDocument.getElementById(saved.fragment);
+       if(el){coordinate=el.getBoundingClientRect().top;matched=true;}
+     }else if(saved.exact&&Number.isFinite(saved.coordinate)){coordinate=saved.coordinate;matched=true;}
      else if(saved.anchor>=0){
        try{
          const point=textPosition.locate(f.contentDocument,saved.anchor,saved.quote||'');

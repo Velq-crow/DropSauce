@@ -74,6 +74,18 @@ class ReaderBrowserTests(unittest.TestCase):
                 finally:
                     page.close()
 
+    def test_detached_epub_note_uses_printed_marker_and_original_target(self):
+        self.page.set_content(
+            '<p>See term².</p><a epub:type="noteref" href="#note3">[NOTE 3]</a>'
+            '<p>Illustration</p><a epub:type="noteref" href="#note4">[NOTE 4]</a>'
+            '<aside id="note3">Explanation</aside><aside id="note4">Credit</aside>'
+        )
+        enhance = script("PublisherReadingEnhancements.kt", "PUBLISHER_READING_ENHANCEMENTS_SCRIPT")
+        self.evaluate("(" + enhance + ")(document.body,'')")
+        self.assertEqual(self.page.locator('p a[href="#note3"]').inner_text(), "term²")
+        self.assertEqual(self.page.locator("p").first.inner_text(), "See term².")
+        self.assertEqual(self.page.locator('a[href="#note4"]').inner_text(), "[NOTE 4]")
+
     def test_selection_inside_page_and_multiline(self):
         result = self.evaluate("""() => {
             const a=document.querySelectorAll('p'),s=getSelection();

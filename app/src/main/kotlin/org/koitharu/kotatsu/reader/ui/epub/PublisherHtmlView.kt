@@ -2224,7 +2224,15 @@ internal class PublisherHtmlView(
 		super.onWindowFocusChanged(hasWindowFocus)
 	}
 
+	var tappedHtmlLink = false
+		private set
+
 	override fun onTouchEvent(event: MotionEvent): Boolean {
+		when (event.actionMasked) {
+			MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL -> tappedHtmlLink = false
+			MotionEvent.ACTION_UP -> tappedHtmlLink = hitTestResult?.type in listOf(
+				WebView.HitTestResult.SRC_ANCHOR_TYPE, WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)
+		}
 		if (zoomRecoveryPosition != null) return true
 		if (nativeZoom != null) return browserTouch(event)
 		if (event.actionMasked == MotionEvent.ACTION_DOWN) browserTouchStarted = ready && !previewActive && !scrollSeekPending && chapterTransition == null

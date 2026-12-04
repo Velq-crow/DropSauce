@@ -159,6 +159,14 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  function clearSelection(){
    frames.forEach(f=>{if(f._ready)textPosition.clearSelection(f.contentDocument);});
  }
+ function speechTarget(i,n,quote){
+   if(target||starting)return null;
+   const f=frames.get(i);
+   if(!f?._ready)return null;
+   const coordinate=window.scrollY-top(f);
+   const result=textPosition.followAnchor(f.contentDocument,n,quote,0,coordinate,window.innerWidth,window.innerHeight,false);
+   return result&&Number.isFinite(result.y)?{y:top(f)+result.y,viewportWidth:window.innerWidth}:null;
+ }
  function followSpoken(){
    if(!spoken||target||starting)return false;
    const f=frames.get(spoken.chapter);
@@ -416,7 +424,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  });
  window.dsReader={
    init(list,chapterTitles,i,fraction,s,background,bold,saved=null,stableLayout=false){urls=list;titles=chapterTitles;css=s;bg=background;bionic=bold;verifyLayout=stableLayout;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction,saved);},
-   style,seek,sliderTarget,setDecorations,selectedRange,pointAt,clearSelection,followSpoken,snapshot(withAnchor=false,diagnostics=false){
+   style,seek,sliderTarget,setDecorations,selectedRange,pointAt,clearSelection,followSpoken,speechTarget,snapshot(withAnchor=false,diagnostics=false){
      const p=snapshot(withAnchor);
      if(diagnostics){
        try{

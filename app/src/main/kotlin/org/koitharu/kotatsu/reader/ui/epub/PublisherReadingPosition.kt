@@ -298,11 +298,37 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    }
    return result;
  }
- function rememberSelection(lock,sel){
-   const r=sel.getRangeAt(0);
-   lock.previous={a:[r.startContainer,r.startOffset],b:[r.endContainer,r.endOffset]};
+ // A native endpoint can be an element boundary, a whitespace offset, or
+ // a text-node offset. Compare positions in the meaningful text index, not
+ // node identity. Chromium can rewrite both endpoints even when one handle moves.
+ function boundaryIndex(d,point){
+   const idx=index(d),item=idx.byNode.get(point[0]);
+   if(item)return item.start+lowerBound(item.offsets,point[1]);
+   const r=d.createRange();
+   try{r.setStart(...point);r.collapse(true);}catch(e){return -1;}
+   let lo=0,hi=idx.text.length;
+   while(lo<hi){
+     const m=(lo+hi)>>>1,c=character(idx,m);
+     if(r.comparePoint(c.node,c.offset)<0)lo=m+1;else hi=m;
+   }
+   return lo;
+ }
+ function boundaryRect(d,key,end){
+   const idx=index(d),k=Math.max(0,Math.min(idx.text.length-1,key-(end?1:0)));
+   const c=character(idx,k);
+   return c?caretRect(d,c.node,c.offset):null;
+ }
+ function rememberSelection(d,lock,sel){
+   const r=sel.getRangeAt(0),a=[r.startContainer,r.startOffset],b=[r.endContainer,r.endOffset];
+   lock.previous={a,b,ak:boundaryIndex(d,a),bk:boundaryIndex(d,b)};
  }
  function samePoint(a,b){return a&&b&&a[0]===b[0]&&a[1]===b[1];}
+ function distanceTo(rect,p){
+   if(!rect)return Infinity;
+   const dx=Math.max(rect.left-p.x,p.x-rect.right,0);
+   const dy=Math.max(rect.top-p.y,p.y-rect.bottom,0);
+   return Math.hypot(dx,dy);
+ }
  function clampPageSelection(d){
    const lock=pageLocks.get(d),sel=d.defaultView.getSelection();
    if(!lock||lock.updating||!sel||sel.isCollapsed||!sel.rangeCount)return;
@@ -313,41 +339,79 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    let a=start<0?[limits.startContainer,limits.startOffset]:[r.startContainer,r.startOffset];
    let b=end>0?[limits.endContainer,limits.endOffset]:[r.endContainer,r.endOffset];
    const prev=lock.previous;
-   const movingStart=prev&&!samePoint(a,prev.a)&&samePoint(b,prev.b);
-   const movingEnd=prev&&samePoint(a,prev.a)&&!samePoint(b,prev.b);
    let corrected=start!==0||end!==0;
    if(start>0||end<0){
      if(!prev){sel.removeAllRanges();return;}
      a=prev.a;b=prev.b;corrected=true;
-   }else if(movingStart||movingEnd){
-     const point=movingStart?a:b,old=movingStart?prev.a:prev.b;
-     const rect=caretRect(d,...point),oldRect=caretRect(d,...old);
-     const pointer=lock.pointer;
-     const fresh=pointer&&performance.now()-pointer.time<180;
-     if(fresh&&oldRect){
-       // Popup handles typically sit just below glyphs. Calibrate the finger
-       // offset when a drag starts near an endpoint, rather than interpreting
-       // the handle's centre as the next line.
-       const moving=movingStart?'start':'end';
-       if(lock.dragEnd!==moving){
-         lock.dragEnd=moving;
-         lock.bias=Math.max(-18,Math.min(18,pointer.y-(oldRect.top+oldRect.bottom)/2));
+   }else if(prev){
+     const ak=boundaryIndex(d,a),bk=boundaryIndex(d,b);
+     const da=Math.abs(ak-prev.ak),db=Math.abs(bk-prev.bk);
+     const pointer=lock.pointer, fresh=pointer&&performance.now()-pointer.time<220;
+     if((da===0&&!samePoint(a,prev.a))||(db===0&&!samePoint(b,prev.b)))lock.equivalent++;
+     if(da||db){
+       lock.moves++;
+       if(da&&db)lock.bothMoved++;
+       const ar=boundaryRect(d,prev.ak,false),br=boundaryRect(d,prev.bk,true);
+       // Prefer the endpoint that actually remained fixed, allowing one
+       // character of normalisation drift and a handle crossing its partner.
+       let moving=null, crossed=false;
+       if(!db&&da)moving='start';
+       else if(!da&&db)moving='end';
+       else if(Math.abs(ak-prev.bk)<=1&&Math.abs(bk-prev.ak)>1){moving='start';crossed=true;}
+       else if(Math.abs(bk-prev.ak)<=1&&Math.abs(ak-prev.bk)>1){moving='end';crossed=true;}
+       else if(db<=2&&da>db)moving='start';
+       else if(da<=2&&db>da)moving='end';
+       else if(fresh){
+         moving=lock.dragEnd|| (distanceTo(ar,pointer)<=distanceTo(br,pointer)?'start':'end');
+         lock.inferred++;
        }
-       const y=pointer.y-lock.bias;
-       const nearest=nearestCaret(d,pointer.x,y,lock);
-       if(nearest&&!samePoint(point,nearest)){
-         if(movingStart)a=nearest;else b=nearest;
-         corrected=true;lock.geometry++;
+       if(moving){
+         lock.classified++;
+         const moveStart=moving==='start';
+         const old=moveStart?prev.a:prev.b, oldKey=moveStart?prev.ak:prev.bk;
+         const fixed=moveStart?prev.b:prev.a;
+         const oldRect=moveStart?ar:br;
+         const raw=moveStart?(crossed?b:a):(crossed?a:b);
+         const rawKey=boundaryIndex(d,raw),rawRect=boundaryRect(d,rawKey,moveStart===crossed);
+         let point=raw;
+         if(fresh&&oldRect){
+           lock.freshMoves++;
+           if(lock.dragEnd!==moving){
+             lock.dragEnd=moving;
+             lock.bias=Math.max(-18,Math.min(18,pointer.y-(oldRect.top+oldRect.bottom)/2));
+           }
+           const nearest=nearestCaret(d,pointer.x,pointer.y-lock.bias,lock);
+           if(nearest){
+             if(boundaryIndex(d,nearest)!==rawKey){point=nearest;lock.geometry++;}
+           }else lock.noCaret++;
+         }else{
+           lock.noPointer++;
+           if(rawRect&&oldRect&&Math.abs(rawRect.top-oldRect.top)>Math.max(rawRect.height,oldRect.height)*3){
+             point=old;lock.edgeRejects++;
+           }
+         }
+         // Maintain the stationary handle even if Chromium nudged it by a
+         // whitespace/element boundary. Crossing is allowed within the page.
+         const pk=boundaryIndex(d,point),fk=moveStart?prev.bk:prev.ak;
+         if(pk!==fk){
+           const first=pk<fk?point:fixed,last=pk<fk?fixed:point;
+           if(!samePoint(a,first)||!samePoint(b,last)){a=first;b=last;corrected=true;}
+         }else if(!samePoint(point,raw)){
+           a=prev.a;b=prev.b;corrected=true;
+         }
+       }else{
+         lock.unclassified++;
+         // A large expansion of both endpoints without drag evidence is
+         // suspicious, but leave ordinary double-word/line selection alone.
+         const nrA=boundaryRect(d,ak,false),nrB=boundaryRect(d,bk,true);
+         const jumped=(old,now)=>old&&now&&Math.abs(now.top-old.top)>Math.max(old.height,now.height)*3;
+         if(!fresh&&ak<prev.ak&&bk>prev.bk&& (jumped(ar,nrA)||jumped(br,nrB))){
+           a=prev.a;b=prev.b;corrected=true;lock.edgeRejects++;lock.rejectedBoth++;
+         }
        }
-     }else if(rect&&oldRect&&Math.abs(rect.top-oldRect.top)>Math.max(rect.height,oldRect.height)*3){
-       // Some Android popup drags deliver no DOM coordinates. Reject large
-       // discontinuities anywhere in the page, not only at its first line.
-       if(movingStart)a=old;else b=old;
-       corrected=true;lock.edgeRejects++;
      }
    }
-   if(!corrected){rememberSelection(lock,sel);return;}
-   // Never invert the endpoints after a nearest-line correction.
+   if(!corrected){rememberSelection(d,lock,sel);return;}
    const test=d.createRange();
    test.setStart(...a);test.setEnd(...b);
    if(test.collapsed){if(!prev)return;a=prev.a;b=prev.b;}
@@ -355,12 +419,12 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    try{
      sel.setBaseAndExtent(...(backwards?b:a),...(backwards?a:b));
      lock.corrections++;
-     if(sel.rangeCount&&!sel.isCollapsed)rememberSelection(lock,sel);
+     if(sel.rangeCount&&!sel.isCollapsed)rememberSelection(d,lock,sel);
    }finally{lock.updating=false;}
  }
  function selectionDiagnostics(d){
    const lock=pageLocks.get(d);
-   return lock?{page:lock.page,corrections:lock.corrections,edgeRejects:lock.edgeRejects,geometry:lock.geometry,pointerSamples:lock.pointerSamples}:null;
+   return lock?{page:lock.page,corrections:lock.corrections,edgeRejects:lock.edgeRejects,geometry:lock.geometry,pointerSamples:lock.pointerSamples,moves:lock.moves,bothMoved:lock.bothMoved,equivalent:lock.equivalent,inferred:lock.inferred,classified:lock.classified,unclassified:lock.unclassified,freshMoves:lock.freshMoves,noPointer:lock.noPointer,noCaret:lock.noCaret,rejectedBoth:lock.rejectedBoth}:null;
  }
  function unlockPage(d){
    const old=pageLocks.get(d);
@@ -371,6 +435,8 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
      d.removeEventListener('pointerup',old.releaseListener,true);
      d.removeEventListener('touchend',old.releaseListener,true);
      d.removeEventListener('pointercancel',old.releaseListener,true);
+     d.removeEventListener('pointerdown',old.downListener,true);
+     d.removeEventListener('touchstart',old.downListener,true);
      pageLocks.delete(d);
    }
  }
@@ -380,14 +446,15 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    const bounds=width>0?pageBounds(d,page,width):null;
    if(!bounds){clearSelection(d);return false;}
    const listener=()=>clampPageSelection(d);
-   const lock={page,bounds,listener,updating:false,previous:null,pointer:null,corrections:0,edgeRejects:0,geometry:0,pointerSamples:0,lines:null,dragEnd:null,bias:0};
+   const lock={page,bounds,listener,updating:false,previous:null,pointer:null,corrections:0,edgeRejects:0,geometry:0,pointerSamples:0,lines:null,dragEnd:null,bias:0,moves:0,bothMoved:0,equivalent:0,inferred:0,classified:0,unclassified:0,freshMoves:0,noPointer:0,noCaret:0,rejectedBoth:0};
    lock.pointerListener=e=>{
      const p=e.touches?.[0]||e;
      if(Number.isFinite(p.clientX)&&Number.isFinite(p.clientY)){
        lock.pointer={x:p.clientX,y:p.clientY,time:performance.now()};lock.pointerSamples++;
      }
    };
-   lock.releaseListener=()=>{lock.pointer=null;lock.dragEnd=null;};
+   lock.releaseListener=()=>{lock.dragEnd=null;};
+   lock.downListener=()=>{lock.pointer=null;lock.dragEnd=null;};
    pageLocks.set(d,lock);
    d.addEventListener('selectionchange',listener);
    d.addEventListener('pointermove',lock.pointerListener,true);
@@ -395,6 +462,8 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
    d.addEventListener('pointerup',lock.releaseListener,true);
    d.addEventListener('touchend',lock.releaseListener,true);
    d.addEventListener('pointercancel',lock.releaseListener,true);
+   d.addEventListener('pointerdown',lock.downListener,true);
+   d.addEventListener('touchstart',lock.downListener,true);
    clampPageSelection(d);
    return true;
  }

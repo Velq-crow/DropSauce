@@ -159,6 +159,45 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  function clearSelection(){
    frames.forEach(f=>{if(f._ready)textPosition.clearSelection(f.contentDocument);});
  }
+ let managedChapter=-1,managedId=-1;
+ function managedResult(f,value){
+   if(!value)return null;
+   const rect=f.getBoundingClientRect(),move=p=>({x:p.x+rect.left,top:p.top+rect.top,bottom:p.bottom+rect.top,rtl:p.rtl});
+   return {...value,chapter:managedChapter,viewportWidth:window.innerWidth,handles:{start:move(value.handles.start),end:move(value.handles.end)},
+     bounds:{left:value.bounds.left+rect.left,right:value.bounds.right+rect.left,top:value.bounds.top+rect.top,bottom:value.bounds.bottom+rect.top}};
+ }
+ function managedClear(id){
+   if(id!==managedId)return false;
+   const f=frames.get(managedChapter);
+   if(f?._ready)textPosition.managedClear(f.contentDocument,id);
+   managedChapter=-1;managedId=-1;return true;
+ }
+ function managedBegin(id,x,y){
+   managedClear(managedId);
+   for(const [i,f] of frames){
+     if(!f._ready)continue;
+     const r=f.getBoundingClientRect();
+     if(x<r.left||x>r.right||y<r.top||y>r.bottom)continue;
+     const value=textPosition.beginManaged(f.contentDocument,id,x-r.left,y-r.top,-1,-r.top,window.innerHeight);
+     if(value){managedChapter=i;managedId=id;return managedResult(f,value);}
+   }
+   return null;
+ }
+ function managedDrag(id,side,x,y){
+   if(id!==managedId)return null;
+   const f=frames.get(managedChapter);
+   if(!f?._ready)return null;
+   const r=f.getBoundingClientRect();
+   return managedResult(f,textPosition.dragManaged(f.contentDocument,id,side,x-r.left,y-r.top,-r.top,window.innerHeight));
+ }
+ function managedState(id,operation='state'){
+   if(id!==managedId)return null;
+   const f=frames.get(managedChapter);
+   if(!f?._ready)return null;
+   const d=f.contentDocument;
+   const value=operation==='end'?textPosition.endManagedDrag(d,id):operation==='all'?textPosition.allManaged(d,id):textPosition.managedState(d,id);
+   return managedResult(f,value);
+ }
  function speechTarget(i,n,quote){
    if(target||starting)return null;
    const f=frames.get(i);
@@ -369,6 +408,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  }
  function seek(i,fraction,saved=null){
    if(i<0||i>=urls.length)return;
+   managedClear(managedId);
    if(!frames.has(i)){
      for(const n of Array.from(frames.keys()))remove(n);
      if(starting)create(i);else windowFor(i);
@@ -425,7 +465,7 @@ internal const val PUBLISHER_SCROLL_SCRIPT = """
  });
  window.dsReader={
    init(list,chapterTitles,i,fraction,s,background,bold,saved=null,stableLayout=false){urls=list;titles=chapterTitles;css=s;bg=background;bionic=bold;verifyLayout=stableLayout;body.style.background=bg;doc.documentElement.style.background=bg;seek(i,fraction,saved);},
-   style,seek,sliderTarget,setDecorations,selectedRange,pointAt,clearSelection,followSpoken,speechTarget,snapshot(withAnchor=false,diagnostics=false){
+   style,seek,sliderTarget,setDecorations,selectedRange,pointAt,clearSelection,managedBegin,managedDrag,managedState,managedClear,followSpoken,speechTarget,snapshot(withAnchor=false,diagnostics=false){
      const p=snapshot(withAnchor);
      if(diagnostics){
        try{

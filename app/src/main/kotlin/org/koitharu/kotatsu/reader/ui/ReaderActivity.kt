@@ -545,6 +545,8 @@ class ReaderActivity :
         }
     }
 
+    private var htmlZoomTouchSequence = false
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (viewModel.isEyeReminderVisible.value) return super.dispatchTouchEvent(ev)
         val htmlDrag = if (::readerManager.isInitialized) {
@@ -554,6 +556,25 @@ class ReaderActivity :
         // long-press stream, but intercept subsequent handle gestures early.
         if (htmlDrag && !isTouchCancelled) return true
         if (dispatchPdfHandleDrag(ev)) return true
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) htmlZoomTouchSequence = false
+        val htmlZoom = if (::readerManager.isInitialized) {
+            (readerManager.currentReader as? EpubReaderFragment)?.isHtmlZoomTouch(
+                ev.rawX,ev.rawY,ev.pointerCount > 1) == true
+        } else false
+        if (htmlZoom && !htmlZoomTouchSequence && !isTouchCancelled) {
+            htmlZoomTouchSequence = true
+            val cancel = MotionEvent.obtain(ev)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            touchHelper.dispatchTouchEvent(cancel)
+            scrollTimer.onTouchEvent(cancel)
+            cancel.recycle()
+        }
+        if (htmlZoomTouchSequence) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                htmlZoomTouchSequence = false
+            }
+            return super.dispatchTouchEvent(ev)
+        }
         touchHelper.dispatchTouchEvent(ev)
         if (!viewBinding.timerControl.hasGlobalPoint(ev.rawX.toInt(), ev.rawY.toInt())) {
             scrollTimer.onTouchEvent(ev)

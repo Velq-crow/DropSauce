@@ -111,6 +111,7 @@ internal class PublisherHtmlView(
 	private var nativeZoomRejected = false
 	private var zoomCheck: Runnable? = null
 	private var zoomAction: (() -> Unit)? = null
+	private var zoomRecoveryAction: (() -> Unit)? = null
 
 	@Suppress("DEPRECATION")
 	fun applyReaderZoom(factor: Float, tx: Float, ty: Float): Boolean {
@@ -123,6 +124,7 @@ internal class PublisherHtmlView(
 			if (!base.isFinite() || base <= 0f) return false
 			state = NativeZoom(position, pageCount, pageOffset(pageIndex), base)
 			parkForBoundary()
+			settings.setSupportZoom(true)
 			nativeZoom = state
 		}
 		state.target = factor.coerceIn(1f, 2.5f)
@@ -141,6 +143,7 @@ internal class PublisherHtmlView(
 			zoomCheck = null
 			if (state.target <= 1f) {
 				nativeZoom = null
+				settings.setSupportZoom(false)
 				scrollTo(pageOffset(state.position.coordinate.roundToInt()), 0)
 				val action = zoomAction
 				zoomAction = null
@@ -168,6 +171,7 @@ internal class PublisherHtmlView(
 				if (abs(state.actual-1f) < .03f) {
 					nativeZoom = null
 					nativeZoomRejected = true
+					settings.setSupportZoom(false)
 					val action = zoomAction
 					zoomAction = null
 					if (action != null) action() else (parent as? EpubZoomFrame)?.refreshReaderTransform()
@@ -181,13 +185,14 @@ internal class PublisherHtmlView(
 					nativeZoom = null
 					nativeZoomRejected = true
 					(parent as? EpubZoomFrame)?.resetReaderZoom()
-					if (action != null) action() else {
-						restorePosition = saved
-						documentReady = false
-						ready = false
-						pending = saved.fraction
-						loadUrl(urls[visibleChapter].toString())
-					}
+					settings.setSupportZoom(false)
+					zoomRecoveryAction = action
+					restorePosition = saved
+					documentReady = false
+					ready = false
+					pending = saved.fraction
+					revision++
+					loadUrl(urls[visibleChapter].toString())
 				}
 			} else updateNativeZoom(state)
 		}
@@ -723,7 +728,8 @@ internal class PublisherHtmlView(
 		val ticket = previewGeneration
 		postDelayed({
 			previewQueued = false
-			if (!previewActive || disposed || ticket != previewGeneration || previewInFlight) return@postDelayed
+			if (!previewActive || disposed || previewInFlight) return@postDelayed
+			if (ticket != previewGeneration) { queueStylePreview(); return@postDelayed }
 			val style = previewCss ?: return@postDelayed
 			previewCss = null
 			previewInFlight = true
@@ -784,7 +790,7 @@ internal class PublisherHtmlView(
 		}
 		css = style
 		paged = paginated
-		settings.setSupportZoom(paged)
+		settings.setSupportZoom(false)
 		rtl = rightToLeft
 		bionic = boldPrefixes
 		isHorizontalScrollBarEnabled = false
@@ -1184,6 +1190,7 @@ internal class PublisherHtmlView(
 				drainSpeech()
 				revealChapterWhenDrawn()
 				schedulePagedPrefetch()
+				zoomRecoveryAction?.let { action -> zoomRecoveryAction = null; action() }
 			}
 			postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
 				override fun onComplete(requestId: Long) = finish()
@@ -1620,6 +1627,7 @@ internal class PublisherHtmlView(
 		zoomCheck?.let(::removeCallbacks)
 		zoomCheck = null
 		zoomAction = null
+		zoomRecoveryAction = null
 		nativeZoom = null
 		styleRequest?.let(::removeCallbacks)
 		styleRequest = null

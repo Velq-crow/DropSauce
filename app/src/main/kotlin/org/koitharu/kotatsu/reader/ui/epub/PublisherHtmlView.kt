@@ -415,6 +415,7 @@ internal class PublisherHtmlView(
 	private var chapterTransitionGeneration = 0
 	private val defaultOverscrollMode = overScrollMode
 	private var selectionMode: ActionMode? = null
+	private val managedSelection by lazy { PublisherManagedSelection(this) }
 	private var selectionPage: Int? = null
 	private var sliderJumpPending = false
 	private var bookmarkDecorations = JSONObject()
@@ -427,7 +428,7 @@ internal class PublisherHtmlView(
 	var availableTextActions: ((PublisherHtmlTextSelection) -> Set<Int>)? = null
 	private var selectionActions: Set<Int>? = null
 	private var selectionQuery = 0
-	val hasTextSelection get() = selectionMode != null
+	val hasTextSelection get() = selectionMode != null || managedSelection.active
 	var supportsTextDecorations: Boolean? = null
 		private set
 
@@ -505,7 +506,7 @@ internal class PublisherHtmlView(
 
 	// Preserve Chromium's floating toolbar, native handles, copy and share.
 	override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
-		if (nativeZoom != null) return null
+		if (nativeZoom != null || managedSelection.active) return null
 		if (type != ActionMode.TYPE_FLOATING) return super.startActionMode(callback, type)
 		return super.startActionMode(object : ActionMode.Callback2() {
 			override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
@@ -561,6 +562,71 @@ internal class PublisherHtmlView(
 				else super.onGetContentRect(mode, view, outRect)
 			}
 		}, type)
+	}
+
+	fun beginManagedSelection(rawX: Float, rawY: Float): Boolean = managedSelection.begin(rawX, rawY)
+	fun dispatchManagedSelectionTouch(event: MotionEvent): Boolean = managedSelection.onTouch(event)
+	fun dismissManagedSelection(): Boolean = managedSelection.clear()
+
+	fun prepareManagedSelection() {
+		selectionMode?.finish()
+		stopScrollMomentum("managed selection")
+		cancelPageAnimation()
+		velocityTracker?.recycle()
+		velocityTracker = null
+		pageTouchActive = false
+		swipe = false
+		verticalGesture = false
+		if (paged && ready) {
+			selectionPage = pageIndex
+			pinSelectionPage()
+		}
+		parent?.requestDisallowInterceptTouchEvent(true)
+	}
+
+	fun startManagedActionMode(callback: ActionMode.Callback2): ActionMode? =
+		super.startActionMode(callback, ActionMode.TYPE_FLOATING)
+
+	fun managedSelectionQuery(operation: String, id: Int, side: Int, x: Float, y: Float,
+		callback: (JSONObject?) -> Unit) {
+		val w = width.coerceAtLeast(1)
+		val cx = "$x*innerWidth/$w"
+		val cy = "$y*innerWidth/$w"
+		val call = if (continuous) when (operation) {
+			"begin" -> "window.dsReader?.managedBegin($id,$cx,$cy)"
+			"drag" -> "window.dsReader?.managedDrag($id,$side,$cx,$cy)"
+			else -> "window.dsReader?.managedState($id,${JSONObject.quote(operation)})"
+		} else {
+			val method = when (operation) {
+				"begin" -> "beginManaged(document,$id,$cx,$cy,${if (paged) selectionPage ?: pageIndex else -1},0,innerHeight)"
+				"drag" -> "dragManaged(document,$id,$side,$cx,$cy,0,innerHeight)"
+				"end" -> "endManagedDrag(document,$id)"
+				"all" -> "allManaged(document,$id)"
+				else -> "managedState(document,$id)"
+			}
+			"(function(){const value=window.__dsTextPosition?.$method;return value?Object.assign(value,{chapter:$visibleChapter,viewportWidth:innerWidth}):null;})()"
+		}
+		queryText(call,callback)
+	}
+
+	fun managedSelectionValue(value: JSONObject): PublisherHtmlTextSelection? {
+		val index = originalIndices.getOrNull(value.optInt("chapter",-1)) ?: return null
+		val start = value.optJSONObject("start")?.anchorValue() ?: return null
+		val end = value.optJSONObject("end")?.anchorValue() ?: return null
+		val text = value.optString("text")
+		return if (text.isBlank() || start.index < 0 || end.index < start.index) null
+			else PublisherHtmlTextSelection(index,start,end,text)
+	}
+
+	fun clearManagedSelection(id: Int) {
+		if (disposed) return
+		val script = if (continuous) "window.dsReader?.managedClear($id)" else
+			"window.__dsTextPosition?.managedClear(document,$id)"
+		evaluateJavascript(script,null)
+		pinSelectionPage()
+		selectionPage = null
+		if (paged && ready) reconcilePage()
+		drainSpeech()
 	}
 
 	private fun pinSelectionPage() {
@@ -782,6 +848,7 @@ internal class PublisherHtmlView(
 	private fun openVisible(index: Int, position: Double, animateBoundary: Boolean = false, saved: PublisherReadingPosition? = null) {
 		if (disposed || index !in urls.indices) return
 		if (leaveNativeZoom { openVisible(index, position, animateBoundary, saved) }) return
+		managedSelection.clear()
 		styleRequest?.let { removeCallbacks(it); it.run() }
 		selectionMode?.finish()
 		speechRequest = null
@@ -853,6 +920,7 @@ internal class PublisherHtmlView(
 		if (debounce && documentReady && ready && paged == paginated && rtl == rightToLeft && bionic == boldPrefixes) {
 			if (styleRequestCount == 0) styleRequestedAt = now()
 			if (!previewActive) {
+				managedSelection.clear()
 				selectionMode?.finish()
 				stopScrollMomentum("formatting preview")
 				previewAnchor = precisePosition()
@@ -939,6 +1007,7 @@ internal class PublisherHtmlView(
 		scrollBackground = background
 		val changed = wasPreview || css != style || paged != paginated || rtl != rightToLeft || bionic != boldPrefixes
 		if (changed) {
+			managedSelection.clear()
 			selectionMode?.finish()
 			sliderJumpPending = false
 			cancelChapterTransition()
@@ -1247,6 +1316,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun applyStyle(position: Double) {
+		managedSelection.clear()
 		paintedDecorations = null
 		cancelPageAnimation()
 		ready = false
@@ -1523,6 +1593,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun seek(position: Double, animate: Boolean = false) {
+		managedSelection.clear()
 		if (leaveNativeZoom { seek(position, animate) }) return
 		if (previewActive || continuous && (!ready || scrollSeekPending)) return
 		selectionMode?.finish()
@@ -1575,6 +1646,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun step(delta: Int) {
+		managedSelection.clear()
 		if (leaveNativeZoom { step(delta) }) return
 		if (!ready || delta == 0 || chapterTransition != null) return
 		if (continuous) { stopScrollMomentum("step"); scrollBy(0, (height * 0.9 * delta).roundToInt()); return }
@@ -1616,6 +1688,7 @@ internal class PublisherHtmlView(
 
 	override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
 		super.onScrollChanged(l, t, oldl, oldt)
+		if (managedSelection.active && !paged) managedSelection.viewportChanged()
 		if (previewActive || nativeZoom != null) return
 		if (paged && selectionPage != null) {
 			pinSelectionPage()
@@ -1678,6 +1751,7 @@ internal class PublisherHtmlView(
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {
 		if (nativeZoom != null) return true
+		if (managedSelection.active) return true
 		if (hasTextSelection) {
 			pinSelectionPage()
 			pageTouchActive = false
@@ -1806,6 +1880,7 @@ internal class PublisherHtmlView(
 	}
 
 	fun dispose(clearRemote: Boolean = true) {
+		managedSelection.clear()
 		stopScrollMomentum("dispose")
 		zoomCheck?.let(::removeCallbacks)
 		zoomCheck = null

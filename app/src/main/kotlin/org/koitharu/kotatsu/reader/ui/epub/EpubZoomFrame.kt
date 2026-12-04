@@ -25,6 +25,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 	private var translationYValue = 0f
 	private var isPanning = false
 	private var animator: ValueAnimator? = null
+	internal var onReaderInteraction: (() -> Unit)? = null
 	private val zoomDiagnostic = Runnable { (activeChild() as? PublisherHtmlView)?.diagnoseZoom(zoomScale, translationXValue, translationYValue) }
 
 	private fun activeChild(): android.view.View? = (0 until childCount).map { getChildAt(it) }
@@ -38,6 +39,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 		}
 
 	override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+		if (event.actionMasked == MotionEvent.ACTION_DOWN) onReaderInteraction?.invoke()
 		isPanning = false
 		gestureDetector.onTouchEvent(event)
 		scaleDetector.onTouchEvent(event)
@@ -73,7 +75,9 @@ class EpubZoomFrame @JvmOverloads constructor(
 	internal fun refreshReaderTransform() = applyTransform()
 
 	private fun resetZoom() {
-		animator?.cancel()
+		val previous = animator
+		animator = null
+		previous?.cancel()
 		zoomScale = MIN_SCALE
 		translationXValue = 0f
 		translationYValue = 0f

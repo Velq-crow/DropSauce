@@ -113,7 +113,7 @@ internal class PublisherHtmlView(
 		val baseX: Int, val baselineRange: Int, val chapter: Int,
 		var actual: Double = 1.0, var target: Float? = null, var attempts: Int = 0,
 		var verifying: Boolean = false, var unitSamples: Int = 0, var touchActive: Boolean = false,
-		var generation: Int = 0)
+		var generation: Int = 0, var gestureStarted: Long = 0L, var gestureSamples: Int = 0)
 	private var nativeZoom: NativeZoom? = null
 	private var zoomCheck: Runnable? = null
 	private var zoomAction: (() -> Unit)? = null
@@ -215,6 +215,7 @@ internal class PublisherHtmlView(
 			val rangeRestored = PublisherZoomGeometry.rangeRestored(range,state.baselineRange)
 			if (target == null && !atUnit && measured.isFinite() && measured > 1.02) {
 				breadcrumb("HtmlReader") { "browser pinch settled chapter=$chapter scale=$measured page=$pageIndex" }
+				diagnoseZoom(measured.toFloat(),0f,0f)
 				return@readVisualScale
 			}
 			if ((target == null || target <= 1f) && atUnit && (rangeRestored || !paged)) {
@@ -228,6 +229,7 @@ internal class PublisherHtmlView(
 				state.target = null
 				state.attempts = 0
 				breadcrumb("HtmlReader") { "browser button zoom settled chapter=$chapter scale=$measured" }
+				diagnoseZoom(measured.toFloat(),0f,0f)
 				return@readVisualScale
 			}
 			if (state.attempts >= 5) {
@@ -325,6 +327,7 @@ internal class PublisherHtmlView(
 		val state = nativeZoom ?: return true
 		when (event.actionMasked) {
 			MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+				if (!state.touchActive) { state.gestureStarted = now(); state.gestureSamples = 0 }
 				state.touchActive = true
 				state.target = null
 				state.generation++
@@ -334,8 +337,10 @@ internal class PublisherHtmlView(
 				zoomCheck = null
 			}
 		}
+		if (event.actionMasked == MotionEvent.ACTION_MOVE) state.gestureSamples += 1+event.historySize
 		super.onTouchEvent(event)
 		if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+			breadcrumb("HtmlReader") { "browser zoom gesture end chapter=$chapter elapsedMs=${now()-state.gestureStarted} samples=${state.gestureSamples}" }
 			state.touchActive = false
 			browserTouchStarted = false
 			parent?.requestDisallowInterceptTouchEvent(false)
@@ -1430,7 +1435,11 @@ internal class PublisherHtmlView(
 							continuousZoomRecoveryVerified = false
 							breadcrumb("HtmlReader") { "continuous zoom anchor restored chapter=$chapter coordinate=$coordinate" }
 						}
-						zoomAction?.let { action -> zoomAction = null; action(); return@evaluateJavascript }
+						zoomAction?.let { action ->
+							zoomAction = null
+							action()
+							if (disposed || revision != ticket || seekTicket != scrollSeekGeneration || !ready) return@evaluateJavascript
+						}
 						if (AppLogger.isRecording) {
 							val now = android.os.SystemClock.uptimeMillis()
 							if (wasSeeking || chapterChanged || abs(previousHeight - scrollChapterHeight) > 2 ||
@@ -2021,7 +2030,7 @@ internal class PublisherHtmlView(
 		val standbyBoundary = if (position >= .5) 1.0 else 0.0
 		if (w != oldw || h != oldh) managedSelection?.clear()
 		super.onSizeChanged(w, h, oldw, oldh)
-		if (leaveNativeZoom { if (documentReady && !disposed) { restorePosition = exact; applyStyle(position) } }) return
+		if (leaveNativeZoom { if (!continuous && documentReady && !disposed) { restorePosition = exact; applyStyle(position) } }) return
 		if (!paged || !documentReady || disposed || w <= 0 || h <= 0 || (w == oldw && h == oldh)) return
 		cancelChapterTransition()
 		val generation = ++pageResizeGeneration

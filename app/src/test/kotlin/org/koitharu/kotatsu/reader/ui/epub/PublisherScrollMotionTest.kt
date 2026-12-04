@@ -18,6 +18,15 @@ class PublisherScrollMotionTest {
 		assertEquals(0, PublisherScrollMotion.velocity(Float.POSITIVE_INFINITY, 50, 8000))
 		assertEquals(0, PublisherScrollMotion.velocity(100f, 50, 0))
 	}
+	@Test fun launchGainPreservesNativeVelocityCapAndThreshold() {
+		assertEquals(2240, PublisherScrollMotion.velocity(2000f, 50, 8000, 1.12f))
+		assertEquals(-2240, PublisherScrollMotion.velocity(-2000f, 50, 8000, 1.12f))
+		assertEquals(8000, PublisherScrollMotion.velocity(7900f, 50, 8000, 1.12f))
+		assertEquals(-8000, PublisherScrollMotion.velocity(-7900f, 50, 8000, 1.12f))
+		assertEquals(0, PublisherScrollMotion.velocity(49f, 50, 8000, 1.12f))
+		assertEquals(0, PublisherScrollMotion.velocity(500f, 50, 8000, Float.NaN))
+		assertEquals(0, PublisherScrollMotion.velocity(500f, 50, 8000, 0f))
+	}
 	@Test fun relativeDeltasSurviveWindowRebaseAndSliderJump() {
 		assertEquals(10300, PublisherScrollMotion.advance(10000, 300, 50000))
 		// Removing a preceding iframe rebases 10300 to 300: the next

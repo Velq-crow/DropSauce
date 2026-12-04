@@ -109,55 +109,76 @@ internal class PublisherHtmlView(
 	private var previewGeneration = 0
 	// DOM columns and reading history are independent of the physical zoomed
 	// scroll extent. The browser's visualViewport is the authority for zoom.
-	private data class NativeZoom(val position: PublisherReadingPosition, val pages: PublisherLogicalPages,
-		val baseX: Int, var actual: Double = 1.0, var target: Float = 1f,
-		var tx: Float = 0f, var ty: Float = 0f, var attempts: Int = 0,
-		var verifying: Boolean = false, var unitSamples: Int = 0)
+	private data class NativeZoom(val position: PublisherReadingPosition, val pages: PublisherLogicalPages?,
+		val baseX: Int, val baselineRange: Int, val chapter: Int,
+		var actual: Double = 1.0, var target: Float? = null, var attempts: Int = 0,
+		var verifying: Boolean = false, var unitSamples: Int = 0, var touchActive: Boolean = false,
+		var generation: Int = 0)
 	private var nativeZoom: NativeZoom? = null
-	private var zoomFallbackGesture = false
 	private var zoomCheck: Runnable? = null
 	private var zoomAction: (() -> Unit)? = null
 	private var zoomRecoveryPosition: PublisherReadingPosition? = null
 	private var zoomRecoveryAttempts = 0
+	private var browserTouchStarted = false
 
-	fun applyReaderZoom(factor: Float, tx: Float, ty: Float): Boolean {
-		if (factor <= 1f) zoomFallbackGesture = false
-		if (zoomRecoveryPosition != null) return true
-		if (disposed || !paged || previewActive || !ready || hasTextSelection || zoomFallbackGesture) return false
-		var state = nativeZoom
-		if (state == null) {
-			if (factor <= 1f || !hasStablePosition) return false
-			val position = precisePosition() ?: return false
-			val pages = logicalPages ?: return false
-			parkForBoundary()
-			velocityTracker?.recycle()
-			velocityTracker = null
-			pageTouchActive = false
-			swipe = false
-			verticalGesture = false
-			state = NativeZoom(position, pages, pages.offset(position.coordinate.roundToInt()))
-			nativeZoom = state
-			settings.setSupportZoom(true)
-		}
-		val target = if (zoomAction != null) 1f else factor.coerceIn(PublisherZoomGeometry.MIN, PublisherZoomGeometry.MAX)
-		if (state.target != target) {
-			state.target = target
-			state.attempts = 0
-			state.unitSamples = 0
-		}
-		state.tx = if (target <= 1f) 0f else tx
-		state.ty = if (target <= 1f) 0f else ty
-		if (target > 1f) panNativeZoom(state)
-		updateNativeZoom(state)
-		return nativeZoom != null || zoomRecoveryPosition != null
+	val isHtmlZoomActive: Boolean get() = nativeZoom != null || zoomRecoveryPosition != null
+	private val canUseBrowserZoom get() = !disposed && !warmStandby && ready && !previewActive &&
+		!scrollSeekPending && !hasTextSelection && (paged || continuous)
+
+	private fun setBrowserZoomEnabled(enabled: Boolean) {
+		settings.displayZoomControls = false
+		settings.builtInZoomControls = enabled
+		settings.setSupportZoom(enabled)
 	}
 
-	private fun panNativeZoom(state: NativeZoom) {
-		if (nativeZoom !== state || state.target <= 1f || disposed || PublisherZoomGeometry.isUnit(state.actual)) return
-		val x = PublisherZoomGeometry.panOffset(state.baseX,state.actual,state.tx,state.target,maxScroll())
-		val y = PublisherZoomGeometry.panOffset(0,state.actual,state.ty,state.target,
-			(computeVerticalScrollRange()-height).coerceAtLeast(0))
-		scrollTo(x,y)
+	private fun beginBrowserZoom(): NativeZoom? {
+		nativeZoom?.let { return it }
+		if (!canUseBrowserZoom || !hasStablePosition) return null
+		val saved = precisePosition()?.copy(fraction = fraction) ?: return null
+		val pages = if (paged) logicalPages ?: return null else null
+		stopScrollMomentum("browser zoom")
+		parkForBoundary()
+		velocityTracker?.recycle()
+		velocityTracker = null
+		pageTouchActive = false
+		swipe = false
+		verticalGesture = false
+		val state = NativeZoom(saved,pages,if (paged) pageOffset(pageIndex) else 0,maxScroll(),visibleChapter)
+		nativeZoom = state
+		speechQuery++
+		if (continuous) {
+			scrollSeekGeneration++
+			evaluateJavascript("window.dsReader?.freezeZoom(true)",null)
+		}
+		setBrowserZoomEnabled(true)
+		breadcrumb("HtmlReader") { "browser zoom begin chapter=$chapter mode=$diagnosticMode page=$pageIndex range=${state.baselineRange}" }
+		return state
+	}
+
+	// Discrete button/double-tap requests only; real pinches go to Chromium.
+	fun adjustBrowserZoom(multiplier: Float, toggle: Boolean = false): Boolean {
+		if (!canUseBrowserZoom || zoomRecoveryPosition != null) return false
+		val state = beginBrowserZoom() ?: return false
+		if (state.touchActive) return true
+		val base = state.target?.toDouble() ?: state.actual
+		val target = if (toggle) (if (base > 1.01) 1f else 2f)
+			else (base*multiplier).toFloat().coerceIn(1f,2.5f)
+		requestBrowserScale(state,target)
+		return true
+	}
+
+	fun resetBrowserZoom() {
+		nativeZoom?.let { requestBrowserScale(it,1f) }
+	}
+
+	private fun requestBrowserScale(state: NativeZoom,target: Float) {
+		zoomCheck?.let(::removeCallbacks)
+		zoomCheck = null
+		state.target = target
+		state.attempts = 0
+		state.unitSamples = 0
+		state.generation++
+		if (!state.touchActive) updateNativeZoom(state)
 	}
 
 	private fun readVisualScale(callback: (Double) -> Unit) {
@@ -167,7 +188,7 @@ internal class PublisherHtmlView(
 	}
 
 	private fun scheduleZoomCheck(state: NativeZoom, delay: Long = 60L) {
-		if (disposed || nativeZoom !== state || zoomCheck != null) return
+		if (disposed || nativeZoom !== state || state.touchActive || zoomCheck != null) return
 		val check = Runnable {
 			zoomCheck = null
 			updateNativeZoom(state)
@@ -177,68 +198,73 @@ internal class PublisherHtmlView(
 	}
 
 	private fun updateNativeZoom(state: NativeZoom) {
-		if (disposed || nativeZoom !== state || state.verifying || zoomCheck != null) return
+		if (disposed || nativeZoom !== state || state.touchActive || state.verifying || zoomCheck != null) return
 		state.verifying = true
+		val generation = state.generation
 		readVisualScale { measured ->
 			if (disposed || nativeZoom !== state) return@readVisualScale
 			state.verifying = false
+			if (state.touchActive) return@readVisualScale
+			if (generation != state.generation) { updateNativeZoom(state); return@readVisualScale }
 			if (measured.isFinite() && measured > 0) state.actual = measured
 			val target = state.target
 			val range = maxScroll()
 			val atUnit = PublisherZoomGeometry.isUnit(measured)
-			val rangeRestored = PublisherZoomGeometry.rangeRestored(range,state.pages.maxOffset)
-			if (target <= 1f && atUnit && rangeRestored) {
-				// Require two compositor observations before making history/page
-				// gestures live again. Keep the original page pinned meanwhile.
-				scrollTo(state.baseX.coerceIn(0,range),0)
+			val rangeRestored = PublisherZoomGeometry.rangeRestored(range,state.baselineRange)
+			if (target == null && !atUnit && measured.isFinite() && measured > 1.0) {
+				breadcrumb("HtmlReader") { "browser pinch settled chapter=$chapter scale=$measured page=$pageIndex" }
+				return@readVisualScale
+			}
+			if ((target == null || target <= 1f) && atUnit && (rangeRestored || !paged)) {
 				state.unitSamples++
 				if (state.unitSamples < 2) scheduleZoomCheck(state,40L)
-				else finishNativeZoom(state,false)
+				else finishNativeZoom(state)
 				return@readVisualScale
 			}
 			state.unitSamples = 0
-			if (target > 1f && PublisherZoomGeometry.reached(measured,target)) {
+			if (target != null && target > 1f && PublisherZoomGeometry.reached(measured,target)) {
+				state.target = null
 				state.attempts = 0
-				panNativeZoom(state)
+				breadcrumb("HtmlReader") { "browser button zoom settled chapter=$chapter scale=$measured" }
 				return@readVisualScale
 			}
 			if (state.attempts >= 5) {
-				// A failed initial zoom may use the old external transform for
-				// this gesture only. A residual scale must never be published.
-				if (target > 1f && atUnit && rangeRestored) finishNativeZoom(state,true)
+				if (atUnit && (rangeRestored || !paged)) finishNativeZoom(state)
 				else recoverNativeZoom(state,"verification exhausted")
 				return@readVisualScale
 			}
 			state.attempts++
-			val factor = PublisherZoomGeometry.requestFactor(state.actual,target)
-			val accepted = measured.isFinite() && measured > 0 && runCatching { zoomBy(factor) }.isSuccess
-			breadcrumb("HtmlReader") { "native zoom requested=$target actual=$measured factor=$factor requestCompleted=$accepted attempt=${state.attempts} nativeRange=$range baseline=${state.pages.maxOffset} chapter=$chapter" }
+			val factor = PublisherZoomGeometry.requestFactor(state.actual,target ?: 1f)
+			val completed = measured.isFinite() && measured > 0 && runCatching { zoomBy(factor) }.isSuccess
+			breadcrumb("HtmlReader") { "native zoom requested=${target ?: 1f} actual=$measured factor=$factor requestCompleted=$completed attempt=${state.attempts} nativeRange=$range baseline=${state.baselineRange} chapter=$chapter" }
 			scheduleZoomCheck(state)
 		}
 	}
 
-	private fun finishNativeZoom(state: NativeZoom, externalFallback: Boolean) {
+	private fun finishNativeZoom(state: NativeZoom) {
 		if (nativeZoom !== state || disposed) return
 		zoomCheck?.let(::removeCallbacks)
 		zoomCheck = null
-		// Scale and range have already been verified. No pageCount or
-		// progress calculation reads the magnified range.
-		logicalPages = state.pages
-		settledPage = state.position.coordinate.roundToInt().coerceIn(0,state.pages.count-1)
-		pending = state.position.fraction
-		scrollTo(state.baseX,0)
-		nativeZoom = null
-		settings.setSupportZoom(false)
-		zoomFallbackGesture = externalFallback
-		breadcrumb("HtmlReader") { "native zoom reset chapter=$chapter actual=${state.actual} page=$settledPage pages=${state.pages.count} range=${maxScroll()} externalFallback=$externalFallback" }
 		val action = zoomAction
 		zoomAction = null
-		if (action != null) {
+		if (paged && state.pages != null) {
+			logicalPages = state.pages
+			settledPage = state.position.coordinate.roundToInt().coerceIn(0,state.pages.count-1)
+			pending = state.position.fraction
+			scrollTo(state.baseX,0)
+		}
+		nativeZoom = null
+		setBrowserZoomEnabled(false)
+		breadcrumb("HtmlReader") { "native zoom reset chapter=$chapter actual=${state.actual} page=$settledPage pages=$pageCount range=${maxScroll()}" }
+		if (continuous) {
+			evaluateJavascript("window.dsReader?.freezeZoom(false)",null)
+			openContinuous(state.chapter,state.position.fraction,state.position)
+			if (action != null) zoomAction = action
+		} else if (action != null) {
 			val ticket = revision
 			action()
 			if (!disposed && revision == ticket && hasStablePosition) onProgress()
 		} else {
-			if (externalFallback) (parent as? EpubZoomFrame)?.refreshReaderTransform()
 			onProgress()
 			drainSpeech()
 		}
@@ -251,16 +277,19 @@ internal class PublisherHtmlView(
 		zoomRecoveryPosition = state.position
 		zoomRecoveryAttempts = 0
 		nativeZoom = null
-		zoomFallbackGesture = false
 		ready = false
 		documentReady = false
 		restorePosition = state.position
 		pending = state.position.fraction
 		revision++
-		settings.setSupportZoom(false)
-		(parent as? EpubZoomFrame)?.resetReaderZoom()
-		breadcrumb("HtmlReader") { "native zoom recovery chapter=$chapter reason=$reason actual=${state.actual} page=${state.position.coordinate} pages=${state.pages.count}" }
-		loadUrl(urls[visibleChapter].toString())
+		setBrowserZoomEnabled(false)
+		breadcrumb("HtmlReader") { "native zoom recovery chapter=$chapter reason=$reason actual=${state.actual} coordinate=${state.position.coordinate} pages=${state.pages?.count}" }
+		if (continuous) {
+			scrollHostLoaded = false
+			scrollHostOpening = false
+			scrollHostInitializing = false
+			openContinuous(state.chapter,state.position.fraction,state.position)
+		} else loadUrl(urls[visibleChapter].toString())
 	}
 
 	private fun leaveNativeZoom(action: () -> Unit): Boolean {
@@ -270,16 +299,50 @@ internal class PublisherHtmlView(
 		}
 		val state = nativeZoom ?: return false
 		zoomAction = action
-		if (state.target != 1f) {
-			state.target = 1f
-			state.attempts = 0
-			state.unitSamples = 0
-		}
-		state.tx = 0f
-		state.ty = 0f
-		(parent as? EpubZoomFrame)?.resetReaderZoom()
-		if (nativeZoom === state) updateNativeZoom(state)
+		requestBrowserScale(state,1f)
 		return true
+	}
+
+	private fun browserTouch(event: MotionEvent): Boolean {
+		val state = nativeZoom ?: return true
+		when (event.actionMasked) {
+			MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+				state.touchActive = true
+				state.target = null
+				state.generation++
+				state.attempts = 0
+				state.unitSamples = 0
+				zoomCheck?.let(::removeCallbacks)
+				zoomCheck = null
+			}
+		}
+		super.onTouchEvent(event)
+		if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+			state.touchActive = false
+			browserTouchStarted = false
+			parent?.requestDisallowInterceptTouchEvent(false)
+			if (zoomAction != null) state.target = 1f
+			scheduleZoomCheck(state,40L)
+		}
+		return true
+	}
+
+	private fun enterBrowserPinch(event: MotionEvent): Boolean {
+		val wasStarted = browserTouchStarted
+		beginBrowserZoom() ?: return false
+		parent?.requestDisallowInterceptTouchEvent(true)
+		// Restart a valid touch stream if one-finger dragging already sent
+		// CANCEL to Chromium; otherwise keep the original first-finger DOWN.
+		if (!wasStarted) {
+			val i = if (event.actionIndex == 0) 1 else 0
+			val id = event.getPointerId(i)
+			val down = event.split(1 shl id)
+			down.action = MotionEvent.ACTION_DOWN
+			super.onTouchEvent(down)
+			down.recycle()
+		}
+		browserTouchStarted = true
+		return browserTouch(event)
 	}
 	private var styleRequestedAt = 0L
 	private var chapterOpenedAt = 0L

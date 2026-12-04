@@ -547,6 +547,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		// BaseReaderFragment can otherwise replay its old pending chapter on resume.
 		if (htmlActive && htmlNavigationVersion == navigationVersion) return
 		if (htmlActive && pages.isEmpty()) return
+		if (htmlActive) stopReadingMomentum("new navigation version")
 		val state = (if (htmlActive) viewModel.epubNavigationTarget ?: viewModel.getCurrentState()
 			else if (settings.isEpubHtmlRendererEnabled) viewModel.getCurrentState() ?: pendingState
 			else pendingState ?: viewModel.getCurrentState()) ?: return
@@ -1816,6 +1817,11 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		goTo(Locator(chapter, offset), smooth)
 	}
 
+	internal fun stopReadingMomentum(reason: String) {
+		publisherHtmlView?.stopScrollMomentum(reason)
+		verticalView?.stopScroll()
+	}
+
 	override fun scrollBy(delta: Int, smooth: Boolean): Boolean {
 		publisherHtmlView?.let { return it.scrollPixels(delta) }
 		val recycler = verticalView ?: return false
@@ -1825,6 +1831,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun goTo(locator: Locator, smooth: Boolean = false, centered: Boolean = false) {
+		stopReadingMomentum("locator navigation")
 		lastLocator = locator.clamped()
 		publisherHtmlView?.let { web ->
 			val target = lastLocator

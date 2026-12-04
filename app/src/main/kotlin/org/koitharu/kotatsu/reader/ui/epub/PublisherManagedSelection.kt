@@ -59,6 +59,44 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 	private var dragQueries = 0
 	private var coalesced = 0
 	private var startedAt = 0L
+	private var scrollLower = 0
+	private var scrollUpper = 0
+	private var lastFinger: Drag? = null
+	private var edgeScrollPosted = false
+	private val edgeScroll = object : Runnable {
+		override fun run() {
+			edgeScrollPosted = false
+			val point = lastFinger ?: return
+			if (!active || pending || side == 0 || releasePending || !web.canScrollManagedSelection()) return
+			val edge = 40f*density
+			val penetration = when {
+				point.y < edge -> -((edge-point.y)/edge).coerceIn(0f,1f)
+				point.y > web.height-edge -> ((point.y-web.height+edge)/edge).coerceIn(0f,1f)
+				else -> 0f
+			}
+			if (penetration == 0f) return
+			if (!inFlight) {
+				val delta = (penetration*12f*density).toInt()
+				if (delta == 0 || !web.scrollManagedSelectionBy(delta,scrollLower,scrollUpper)) return
+				queued = Drag(point.x-biasX,point.y-biasY)
+				drain()
+			}
+			scheduleEdgeScroll()
+		}
+	}
+
+	private fun scheduleEdgeScroll() {
+		if (!edgeScrollPosted && web.canScrollManagedSelection() && side != 0 && !releasePending) {
+			edgeScrollPosted = true
+			web.postOnAnimation(edgeScroll)
+		}
+	}
+
+	private fun stopEdgeScroll() {
+		web.removeCallbacks(edgeScroll)
+		edgeScrollPosted = false
+		lastFinger = null
+	}
 	val active: Boolean get() = pending || selection != null
 	val dragging: Boolean get() = side != 0 || releasePending
 
@@ -87,7 +125,8 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 			}
 			breadcrumb("HtmlReader") { "managed selection start chapter=${selection?.chapter} elapsedMs=${android.os.SystemClock.uptimeMillis()-startedAt}" }
 			if (queued != null) drain() else if (releasePending || side == 0) finishDrag()
-			else showActions()
+			else if (initialFinger != null) showActions()
+			scheduleEdgeScroll()
 		}
 		return true
 	}
@@ -166,8 +205,10 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 					mode?.hide(3000L)
 				}
 				if (queued != null || inFlight) coalesced++
+				lastFinger = point
 				queued = Drag(point.x-biasX,point.y-biasY)
 				drain()
+				scheduleEdgeScroll()
 				return true
 			}
 			MotionEvent.ACTION_POINTER_DOWN -> return side != 0
@@ -175,6 +216,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 				if (side == 0) return false
 				if (dragPointer == event.getPointerId(event.actionIndex)) {
 					releasePending = true
+					stopEdgeScroll()
 					dragPointer = -1
 					if (!pending && !inFlight && queued == null) finishDrag() else drain()
 				}
@@ -183,6 +225,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 			MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
 				if (side == 0 && !releasePending) return false
 				releasePending = true
+				stopEdgeScroll()
 				initialFinger = null
 				dragPointer = -1
 				if (event.actionMasked == MotionEvent.ACTION_CANCEL) queued = null
@@ -212,6 +255,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 	private fun finishDrag() {
 		if (pending || inFlight || selection == null) return
 		side = 0
+		stopEdgeScroll()
 		releasePending = false
 		initialFinger = null
 		dragPointer = -1
@@ -272,6 +316,8 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 				if (rect.left.isFinite() && rect.right.isFinite() && rect.top.isFinite() && rect.bottom.isFinite() && !rect.isEmpty) add(rect)
 			}
 		}
+		scrollLower = (value.optDouble("scrollMin",0.0)*scale).toInt().coerceAtLeast(0)
+		scrollUpper = (value.optDouble("scrollMax",0.0)*scale).toInt().coerceAtLeast(scrollLower)
 		selection = selected
 		geometry = Geometry(start,end,bounds,fragments)
 		val parent = web.parent as? View ?: return false
@@ -381,6 +427,7 @@ internal class PublisherManagedSelection(private val web: PublisherHtmlView) : D
 		if (!active && !dragging && mode == null) return false
 		val previous = id++
 		ending = true
+		stopEdgeScroll()
 		pending = false
 		inFlight = false
 		side = 0

@@ -616,6 +616,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun setChapterLoading(value: Boolean) {
+		if (!value && publisherHtmlView?.let { it.awaitingInitialPaint && !it.chapterLoadFailed && !it.scrollRestoreFailed } == true) return
 		viewBinding?.loadingIndicator?.isVisible = value
 	}
 

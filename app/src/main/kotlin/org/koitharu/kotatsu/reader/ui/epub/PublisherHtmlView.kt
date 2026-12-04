@@ -75,6 +75,8 @@ internal class PublisherHtmlView(
 	private var singleCssWidth = 0.0
 	private var initialRestore = true
 	private var initialRevealRequest: Pair<Int, Int>? = null
+	private var afterInitialDraw: (() -> Unit)? = null
+	val awaitingInitialPaint: Boolean get() = continuous && initialRestore
 	private val startupCover = android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE)
 	private fun layoutKey() = "${width}x${height}:${resources.displayMetrics.density}:${css.hashCode()}:$bionic:$rtl"
 	private var snapshotQueued = false
@@ -1407,6 +1409,43 @@ internal class PublisherHtmlView(
 		postDelayed(task, 400L)
 	}
 
+	private fun awaitInitialContinuousDraw(ticket: Int, seekTicket: Int) {
+		val request = ticket to seekTicket
+		if (initialRevealRequest == request) return
+		initialRevealRequest = request
+		fun current() = awaitingInitialPaint && ready && !disposed && ticket == revision &&
+			seekTicket == scrollSeekGeneration && !scrollSeekPending
+
+		postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
+			override fun onComplete(requestId: Long) {
+				if (!current()) return
+				// Chromium promises that its next draw contains the requested visual state.
+				afterInitialDraw = {
+					if (current()) {
+						revealInitialPosition()
+						breadcrumb("HtmlReader") { "continuous first frame drawn chapter=$chapter elapsedMs=${now()-scrollSeekStartedAt}" }
+						onProgress()
+					}
+				}
+				invalidate()
+			}
+		})
+		invalidate()
+		postDelayed({
+			if (current() && isShown && hasWindowFocus()) {
+				restorePosition = capturedPosition
+				fallbackToSingleChapter("first frame draw timeout")
+			}
+		}, 3000L)
+	}
+
+	override fun onDraw(canvas: android.graphics.Canvas) {
+		super.onDraw(canvas)
+		val drawn = afterInitialDraw ?: return
+		afterInitialDraw = null
+		post { drawn() }
+	}
+
 	private fun revealInitialPosition() {
 		if (initialRestore && ready && !disposed) {
 			initialRestore = false
@@ -1619,18 +1658,7 @@ internal class PublisherHtmlView(
 								}
 							}
 						}
-						if (initialRestore && initialRevealRequest != (ticket to seekTicket)) {
-							initialRevealRequest = ticket to seekTicket
-							fun reveal() {
-								if (ticket == revision && seekTicket == scrollSeekGeneration && !scrollSeekPending) revealInitialPosition()
-							}
-							postVisualStateCallback(ticket.toLong(), object : WebView.VisualStateCallback() {
-								override fun onComplete(requestId: Long) = reveal()
-							})
-							// Match the paged reader's fallback for deferred visual callbacks.
-							postDelayed({ reveal() }, 200L)
-							invalidate()
-						}
+						if (initialRestore) awaitInitialContinuousDraw(ticket, seekTicket)
 						paintTextDecorations()
 						onProgress()
 					}

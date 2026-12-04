@@ -1756,6 +1756,7 @@ internal class PublisherHtmlView(
 		// previous page coordinate for an exact position in the new layout.
 		val exact = precisePosition()?.copy(layout = "")
 		val standbyBoundary = if (position >= .5) 1.0 else 0.0
+		if (w != oldw || h != oldh) managedSelection.clear()
 		super.onSizeChanged(w, h, oldw, oldh)
 		if (leaveNativeZoom { if (documentReady && !disposed) { restorePosition = exact; applyStyle(position) } }) return
 		if (!paged || !documentReady || disposed || w <= 0 || h <= 0 || (w == oldw && h == oldh)) return

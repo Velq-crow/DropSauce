@@ -274,6 +274,10 @@ internal class PublisherHtmlView(
 	private var continuousDownY = 0f
 	private var continuousLastY = 0f
 	private var continuousRemainder = 0f
+	private var continuousInterruptedFling = false
+	// Slight launch calibration for the WebView/virtual-frame path. Preserve
+	// native touch distance, friction and ViewConfiguration's hard velocity cap.
+	private val continuousFlingGain = 1.12f
 	private var continuousDragging = false
 	private var continuousConsumed = false
 	private val scrollFlingFrame = object : Runnable {
@@ -315,14 +319,14 @@ internal class PublisherHtmlView(
 	}
 
 	private fun startContinuousFling(rawVelocity: Float) {
-		val velocity = PublisherScrollMotion.velocity(rawVelocity, flingMin, flingMax)
+		val velocity = PublisherScrollMotion.velocity(rawVelocity, flingMin, flingMax, continuousFlingGain)
 		if (velocity == 0 || !canScrollVertically(if (velocity > 0) 1 else -1)) return
 		scrollFling.forceFinished(true)
 		scrollFlingLast = 0
 		scrollFlingStarted = now()
 		scrollFlingDistance = 0L
 		scrollFling.fling(0, 0, 0, velocity, 0, 0, -Int.MAX_VALUE / 4, Int.MAX_VALUE / 4)
-		breadcrumb("HtmlReader") { "continuous fling start chapter=$chapter raw=$rawVelocity velocity=$velocity min=$flingMin max=$flingMax friction=${ViewConfiguration.getScrollFriction()} projected=${scrollFling.finalY}" }
+		breadcrumb("HtmlReader") { "continuous fling start chapter=$chapter raw=$rawVelocity velocity=$velocity gain=$continuousFlingGain min=$flingMin max=$flingMax friction=${ViewConfiguration.getScrollFriction()} projected=${scrollFling.finalY}" }
 		postOnAnimation(scrollFlingFrame)
 	}
 
@@ -331,6 +335,7 @@ internal class PublisherHtmlView(
 	private fun continuousTouch(event: MotionEvent): Boolean {
 		when (event.actionMasked) {
 			MotionEvent.ACTION_DOWN -> {
+				continuousInterruptedFling = !scrollFling.isFinished
 				stopScrollMomentum("touch")
 				continuousConsumed = false
 				continuousPointer = event.getPointerId(0)
@@ -351,14 +356,15 @@ internal class PublisherHtmlView(
 				if (i < 0) return if (continuousConsumed) true else super.onTouchEvent(event)
 				val y = event.getY(i)
 				val dy = y - continuousDownY
-				if (!continuousDragging && abs(dy) > touchSlop) {
+				val slop = if (continuousInterruptedFling) 0 else touchSlop
+				if (!continuousDragging && abs(dy) > slop) {
 					val cancel = MotionEvent.obtain(event)
 					cancel.action = MotionEvent.ACTION_CANCEL
 					super.onTouchEvent(cancel)
 					cancel.recycle()
 					continuousDragging = true
 					continuousConsumed = true
-					continuousLastY = continuousDownY + if (dy > 0f) touchSlop else -touchSlop
+					continuousLastY = continuousDownY + if (dy > 0f) slop else -slop
 					parent?.requestDisallowInterceptTouchEvent(true)
 				}
 				if (continuousDragging) {
@@ -374,7 +380,7 @@ internal class PublisherHtmlView(
 				// An event stream can contain DOWN/UP with no intermediate MOVE.
 				// Don't let such a fast vertical gesture launch an uncapped WebView fling.
 				if (!continuousConsumed && continuousPointer >= 0 && event.actionMasked == MotionEvent.ACTION_UP &&
-					abs(event.y-continuousDownY) > touchSlop) {
+					abs(event.y-continuousDownY) > (if (continuousInterruptedFling) 0 else touchSlop)) {
 					val cancel = MotionEvent.obtain(event)
 					cancel.action = MotionEvent.ACTION_CANCEL
 					super.onTouchEvent(cancel)
@@ -382,7 +388,8 @@ internal class PublisherHtmlView(
 					continuousDragging = true
 					continuousConsumed = true
 					val dy = event.y-continuousDownY
-					val pixels = (-dy + if (dy > 0f) touchSlop else -touchSlop).roundToInt()
+					val slop = if (continuousInterruptedFling) 0 else touchSlop
+					val pixels = (-dy + if (dy > 0f) slop else -slop).roundToInt()
 					scrollTo(0, PublisherScrollMotion.advance(scrollY, pixels, maxScroll()))
 				}
 				val consumed = continuousConsumed
@@ -394,6 +401,7 @@ internal class PublisherHtmlView(
 				} else 0f
 				stopScrollMomentum("gesture end")
 				continuousConsumed = false
+				continuousInterruptedFling = false
 				if (consumed) {
 					if (dragging) startContinuousFling(velocity)
 					queueSnapshot()
@@ -1751,7 +1759,11 @@ internal class PublisherHtmlView(
 
 	override fun onTouchEvent(event: MotionEvent): Boolean {
 		if (nativeZoom != null) return true
-		if (managedSelection.active) return true
+		if (managedSelection.active) {
+			// Deliver cancellation of the initiating Chromium touch stream.
+			if (event.actionMasked == MotionEvent.ACTION_CANCEL) super.onTouchEvent(event)
+			return true
+		}
 		if (hasTextSelection) {
 			pinSelectionPage()
 			pageTouchActive = false

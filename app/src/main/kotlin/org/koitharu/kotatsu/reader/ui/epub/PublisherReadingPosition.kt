@@ -24,7 +24,7 @@ internal data class PublisherReadingPosition(
  * iframes be collected. Rebuild only after DOM-changing style work. The page
  * table is generated once during pagination, not on individual page turns.
  */
-internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
+internal val PUBLISHER_TEXT_POSITION_SCRIPT = """
 (function(){
  const cache=new WeakMap();
  const ignored=/[\s\u200b\u2060\ufeff\u00ad\ufffc]/;

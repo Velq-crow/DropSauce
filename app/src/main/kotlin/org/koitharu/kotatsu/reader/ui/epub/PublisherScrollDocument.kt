@@ -5,7 +5,8 @@ package org.koitharu.kotatsu.reader.ui.epub
  * Each XHTML document stays in its own sandboxed iframe: publisher CSS, SVG and
  * relative resource URLs remain isolated, while the outer document alone scrolls.
  */
-internal const val PUBLISHER_SCROLL_SCRIPT = """
+// Assemble at runtime: the combined JavaScript exceeds the JVM constant-pool string limit.
+internal val PUBLISHER_SCROLL_SCRIPT = """
 (function(){
  if(window.dsReader)return;
  const doc=document, body=doc.body, frames=new Map();

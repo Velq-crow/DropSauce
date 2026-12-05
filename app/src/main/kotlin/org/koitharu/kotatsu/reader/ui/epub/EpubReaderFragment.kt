@@ -159,9 +159,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private var chapters: List<NativeChapter> = emptyList()
 	private var publisherHtmlView: PublisherHtmlView? = null
-	private var htmlSourceFailed = false
-	// Text tools still use native selection/TTS for this reader session only.
-	private var nativeTextToolsRequested = false
+	private var chapterErrorView: View? = null
 	private var htmlFollowedPosition: ReaderTts.Position? = null
 	private var htmlFollowedView: PublisherHtmlView? = null
 	private var htmlSpokenAnchor: PublisherTextAnchor? = null
@@ -234,7 +232,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				}
 			}
 		}
-		viewModel.isHighlightPicking.observe(viewLifecycleOwner) { if (it && publisherHtmlView?.supportsTextDecorations == false) useNativeForTextTools() }
 		settings.observeAsFlow(AppSettings.KEY_EPUB_THEME) { epubTheme }
 			.observe(viewLifecycleOwner) {
 				animateColors()
@@ -286,14 +283,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	/** Starts speaking the current chapter from wherever the reader is right now. */
 	fun startTts() {
-		if (publisherHtmlView?.supportsTextDecorations == false) useNativeForTextTools()
 		val locator = currentLocator().clamped()
 		startTtsAt(locator.chapter, locator.offset)
 	}
 
 	/** While the TTS panel is open, a tap picks the paragraph to read from. */
 	fun setTtsPickMode(value: Boolean) {
-		if (value && publisherHtmlView?.supportsTextDecorations == false) useNativeForTextTools()
 		isTtsPickMode = value
 	}
 
@@ -349,7 +344,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (chapters.getOrNull(index) == null) {
 			return
 		}
-		val html = publisherHtmlView != null && !nativeTextToolsRequested
+		val html = publisherHtmlView != null
 		viewLifecycleOwner.lifecycleScope.launch {
 			val text = withContext(Dispatchers.IO) {
 				if (html) {
@@ -371,7 +366,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		htmlSpokenAnchor = null
 		htmlDecorationsDirty = true
 		publisherHtmlView?.let { web ->
-			if (nativeTextToolsRequested) return@let
 			syncHtmlDecorations(web)
 			if (position != null && position.chapter != web.chapter && !htmlNavigationPending) {
 				goTo(Locator(position.chapter, position.start), smooth = true)
@@ -563,8 +557,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (htmlActive && pages.isEmpty()) return
 		if (htmlActive) stopReadingMomentum("new navigation version")
 		val state = (if (htmlActive) viewModel.epubNavigationTarget ?: viewModel.getCurrentState()
-			else if (settings.isEpubHtmlRendererEnabled) viewModel.getCurrentState() ?: pendingState
-			else pendingState ?: viewModel.getCurrentState()) ?: return
+			else viewModel.getCurrentState() ?: pendingState) ?: return
 		observeHighlights(manga)
 		val mangaChapters = manga.chapters.orEmpty()
 		if (mangaChapters.isEmpty()) return
@@ -585,18 +578,13 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (chapters.isEmpty()) return
 			val chapter = chapters.indexOfFirst { it.id == state.chapterId }
 				.takeIf { it >= 0 } ?: return
-			val html = wantsHtml()
-			withContext(Dispatchers.IO) {
-				if (html) ensureHtmlTextLength(chapter) else ensureChaptersLoaded(chapter.preloadRange())
-			}
-			if (wantsHtml() && navigationVersion != viewModel.epubNavigationVersion) return
-			if (wantsHtml()) {
-				htmlNavigationVersion = navigationVersion
-				htmlNavigationPending = true
-			}
+			withContext(Dispatchers.IO) { ensureHtmlTextLength(chapter) }
+			if (navigationVersion != viewModel.epubNavigationVersion) return
+			htmlNavigationVersion = navigationVersion
+			htmlNavigationPending = true
 			val offset = ReaderState.decodeEpubOffset(state.scroll)
 				?: (locatorLength(chapter).toLong() * state.scroll.coerceIn(0, 1000) / 1000).toInt()
-			if (wantsHtml()) breadcrumb("HtmlReader") {
+			breadcrumb("HtmlReader") {
 				"resume chapterId=${state.chapterId} chapterIndex=$chapter page=${state.page} scroll=${state.scroll} " +
 					"exactOffset=${ReaderState.decodeEpubOffset(state.scroll)} mappedOffset=$offset " +
 					"textLength=${locatorLength(chapter)} mapReady=${htmlTextMaps.get(chapter) != null} " +
@@ -604,11 +592,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}
 			renderMode(
 				Locator(chapter, offset),
-				state.page.takeIf { isPagedMode },
-				centered = state.page == ReaderState.EPUB_PAGE_CENTERED,
-				htmlPosition = if (wantsHtml()) htmlRestorePosition(Locator(chapter, offset),
+				htmlPosition = htmlRestorePosition(Locator(chapter, offset),
 					state.page.takeIf { isPagedMode && it >= 0 }, ReaderState.decodeEpubOffset(state.scroll) != null)
-					.let { position -> if (state.scroll >= 0) position.copy(fraction = state.scroll.coerceIn(0, 1000) / 1000.0) else position } else null,
+					.let { position -> if (state.scroll >= 0) position.copy(fraction = state.scroll.coerceIn(0, 1000) / 1000.0) else position },
 			)
 		} finally {
 			if (publisherHtmlView?.hasStablePosition != false) setChapterLoading(false)
@@ -647,7 +633,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		try {
 			items.mapNotNull { it.url.toUri().takeIf { u -> u.isZipUri() }?.let { u -> File(u.schemeSpecificPart) } }
 				.distinct()
-				.forEach { archives[it] = ZipFile(it) }
+				.forEach { file ->
+					try { archives[file] = ZipFile(file) } catch (_: java.io.IOException) { /* Retry when this chapter is opened. */ }
+				}
 		} catch (error: Throwable) {
 			archives.values.forEach(ZipFile::close)
 			throw error
@@ -713,9 +701,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun locatorLength(index: Int): Int {
 		val chapter = chapters[index]
-		return if (publisherHtmlView != null || wantsHtml()) {
-			chapter.content?.length ?: chapter.htmlTextLength ?: chapter.text.length
-		} else chapter.text.length
+		return chapter.content?.length ?: chapter.htmlTextLength ?: chapter.text.length
 	}
 
 	private fun parseChapter(chapter: NativeChapter, raw: String, loadImages: Boolean = true): Spanned {
@@ -905,77 +891,18 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun refreshReader(locator: Locator) {
-		if (wantsHtml() || publisherHtmlView != null) { renderMode(locator); return }
-		if (isPagedMode) {
-			paginationKey = null
-			renderPaged(viewBinding?.readerContainer ?: return, locator)
-		} else if (verticalView != null) {
-			verticalView?.setBackgroundColor(backgroundColor)
-			verticalView?.adapter?.notifyDataSetChanged()
-			goTo(locator)
-		} else {
-			renderMode(locator)
-		}
+		if (chapters.isNotEmpty()) renderMode(locator)
 	}
 
-	/** [centered] only affects scroll mode: a page in paged mode is fixed, so it just lands on it. */
-	private fun renderMode(locator: Locator, pageInChapter: Int? = null, centered: Boolean = false,
-		htmlPosition: PublisherReadingPosition? = null) {
+	private fun renderMode(locator: Locator, htmlPosition: PublisherReadingPosition? = null) {
 		val container = viewBinding?.readerContainer ?: return
 		if (container.width == 0 || container.height == 0) {
 			val version = viewModel.epubNavigationVersion
 			container.post { if (viewBinding?.readerContainer === container && version == viewModel.epubNavigationVersion)
-				renderMode(locator, pageInChapter, centered, htmlPosition) }
+				renderMode(locator, htmlPosition) }
 			return
 		}
-		if (wantsHtml()) {
-			renderHtml(container, locator.clamped(), htmlPosition)
-			return
-		}
-		if (publisherHtmlView != null) {
-			if (chapters.getOrNull(locator.chapter)?.content == null && htmlSwitchJob?.isActive != true) {
-				val oldView = publisherHtmlView
-				htmlSwitchJob = viewLifecycleOwner.lifecycleScope.launch {
-					withContext(Dispatchers.IO) { ensureChapterLoaded(locator.chapter) }
-					htmlSwitchJob = null
-					if (!wantsHtml() && publisherHtmlView === oldView) {
-						destroyHtmlView()
-						renderMode(locator, pageInChapter, centered)
-					}
-				}
-				return
-			}
-			if (htmlSwitchJob?.isActive == true) return
-			destroyHtmlView()
-			verticalView = null
-			pagerView = null
-			paginationKey = null
-			pageRange = null
-		}
-		val alreadyThere = currentLocator() == locator.clamped()
-		lastLocator = locator.clamped()
-		if (!isPagedMode && verticalView != null) {
-			// re-emissions of the same state must not re-snap the scroll position
-			if (!alreadyThere) goTo(lastLocator, centered = centered)
-			return
-		}
-		if (isPagedMode && pagerView != null && pages.any {
-				it.chapter == lastLocator.chapter && lastLocator.offset in it.start until it.end
-			}
-		) {
-			goTo(lastLocator)
-			return
-		}
-		restoring = true
-		renderGeneration++
-		if (isPagedMode) {
-			renderPaged(container, lastLocator, pageInChapter)
-		} else {
-			container.removeAllViews()
-			verticalView = null
-			pagerView = null
-			renderVertical(container, lastLocator, centered)
-		}
+		if (chapters.isNotEmpty()) renderHtml(container, locator.clamped(), htmlPosition)
 	}
 
 	private fun renderVertical(container: FrameLayout, locator: Locator, centered: Boolean) {
@@ -1498,7 +1425,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			when (action) {
 				PublisherHtmlView.TEXT_HIGHLIGHT -> {
 					addHighlight(selection)
-					if (web.supportsTextDecorations == false) useNativeForTextTools()
 				}
 				PublisherHtmlView.TEXT_REMOVE_HIGHLIGHT -> selectedHighlight(selection)?.let { removeHighlight(it.pageId) }
 			}
@@ -1779,25 +1705,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun notifyProgress() {
 		if (chapters.isEmpty()) return
-		publisherHtmlView?.let { web ->
-			if (!web.hasStablePosition || htmlNavigationVersion != viewModel.epubNavigationVersion || htmlNavigationPending) return
-			val state = htmlReaderState(web) ?: return
-			val offset = ReaderState.decodeEpubOffset(state.scroll)
-			val locator = currentLocator().clamped()
-			lastLocator = locator
-			viewModel.onEpubProgressChanged(state.chapterId, offset ?: locator.offset,
-				(web.fraction * 1000).roundToInt(), web.pageIndex, web.pageCount, exactOffset = offset != null, navigationVersion = htmlNavigationVersion)
-			return
-		}
+		val web = publisherHtmlView ?: return
+		if (!web.hasStablePosition || htmlNavigationVersion != viewModel.epubNavigationVersion || htmlNavigationPending) return
+		val state = htmlReaderState(web) ?: return
+		val offset = ReaderState.decodeEpubOffset(state.scroll)
 		val locator = currentLocator().clamped()
 		lastLocator = locator
-		val chapter = chapters[locator.chapter]
-		val chapterPm = (locator.offset.toLong() * 1000 / chapter.text.length.coerceAtLeast(1)).toInt()
-		val globalPage = pagerView?.currentItem ?: 0
-		val firstChapterPage = if (pagerView != null) pages.indexOfFirst { it.chapter == locator.chapter }.coerceAtLeast(0) else 0
-		val page = globalPage - firstChapterPage
-		val pageCount = if (pagerView != null) pages.count { it.chapter == locator.chapter } else 0
-		viewModel.onEpubProgressChanged(chapter.id, locator.offset, chapterPm, page, pageCount)
+		viewModel.onEpubProgressChanged(state.chapterId, offset ?: locator.offset,
+			(web.fraction * 1000).roundToInt(), web.pageIndex, web.pageCount, exactOffset = offset != null, navigationVersion = htmlNavigationVersion)
 	}
 
 	override fun getCurrentState(): ReaderState? {
@@ -1813,16 +1728,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}
 			return state
 		}
-		if (wantsHtml() && verticalView == null && pagerView == null) return viewModel.getCurrentState()
-		val locator = currentLocator().clamped()
-		val chapter = chapters[locator.chapter]
-		val firstChapterPage = pagerView?.let { pages.indexOfFirst { page -> page.chapter == locator.chapter } } ?: 0
-		val page = pagerView?.currentItem?.minus(firstChapterPage)?.coerceAtLeast(0) ?: 0
-		return ReaderState(
-			chapter.id,
-			page,
-			ReaderState.encodeEpubOffset(locator.offset),
-		)
+		return viewModel.getCurrentState()
 	}
 
 	override fun switchPageBy(delta: Int) {
@@ -1940,12 +1846,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		viewBinding?.readerContainer?.zoomOut()
 	}
 
-	private fun wantsHtml() = !nativeTextToolsRequested && !htmlSourceFailed && chapters.isNotEmpty() &&
-		chapters.all { chapter ->
-			val uri = chapter.url.toUri()
-			if (uri.isZipUri()) !uri.fragment.isNullOrBlank()
-			else (chapterContent as? HybridContentSource)?.hasRemote == true
-		}
 
 	private fun htmlFraction(locator: Locator): Double =
 		locator.offset.toDouble() / (locatorLength(locator.chapter) - 1).coerceAtLeast(1)
@@ -1963,7 +1863,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			htmlSwitchJob = viewLifecycleOwner.lifecycleScope.launch {
 				withContext(Dispatchers.IO) { ensureHtmlTextLength(locator.chapter) }
 				htmlSwitchJob = null
-				if (wantsHtml() && publisherHtmlView == null && version == viewModel.epubNavigationVersion &&
+				if (chapters.isNotEmpty() && publisherHtmlView == null && version == viewModel.epubNavigationVersion &&
 					viewBinding?.readerContainer === container) renderHtml(container, locator, htmlRestorePosition(locator))
 			}
 			return
@@ -1974,7 +1874,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			val remoteEntries = LinkedHashMap<String, String>()
 			val documents = chapters.mapIndexed { index, chapter ->
 				val uri = chapter.url.toUri()
-				if (uri.isZipUri()) {
+				if (uri.isZipUri() && !uri.fragment.isNullOrBlank()) {
 					PublisherHtmlChapter(File(uri.schemeSpecificPart), uri.fragment.orEmpty(),
 						if (chapter.isTableOfContents) "" else chapter.title)
 				} else {
@@ -1984,12 +1884,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				}
 			}
 			val source = chapterContent as? HybridContentSource
-			val remote = if (source?.hasRemote == true) {
+			val remote = if (source != null && (source.hasRemote || remoteEntries.isNotEmpty())) {
 				PublisherRemoteContent(remoteEntries, source::loadHtml,
 					{ url -> source.resolveExternalLink(url, url) },
 					{ url -> source.loadResource(url, httpClient) })
 			} else null
-			val downloaded = if (remote != null) documents.mapNotNull { chapter ->
+			val downloaded = if (source?.hasRemote == true) documents.mapNotNull { chapter ->
 				chapter.archive?.let { it to chapter.entry.trimStart('/') }
 			}.toSet() else emptySet()
 			breadcrumb("HtmlReader") {
@@ -2051,16 +1951,13 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val chapter = chapters.getOrNull(web.chapter) ?: return
 		if (htmlNavigationVersion != viewModel.epubNavigationVersion) return
 		if (web.chapterLoadFailed || web.scrollRestoreFailed) {
-			// Do not persist an error document or an unverified scroll position.
-			// Restore the requested native locator; leave the global HTML setting intact.
-			val locator = if (lastLocator.chapter == web.chapter) lastLocator else Locator(web.chapter, 0)
-			breadcrumb("HtmlReader") { "native fallback loadFailed=${web.chapterLoadFailed} restoreFailed=${web.scrollRestoreFailed} ${web.diagnosticPosition()}" }
-			htmlSourceFailed = true
+			htmlNavigationPending = true
 			setChapterLoading(false)
-			renderMode(locator)
+			showHtmlChapterError(web)
 			return
 		}
 		if (!web.hasStablePosition) return
+		clearChapterError()
 		deferredZoomTopClearance?.let(::updateScrollTopClearance)
 		htmlWarmPool?.schedule(web)
 		setChapterLoading(false)
@@ -2089,7 +1986,63 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		else if (htmlTextMaps.get(web.chapter) != null) scheduleProgress()
 	}
 
+	private fun clearChapterError() {
+		chapterErrorView?.let { (it.parent as? ViewGroup)?.removeView(it) }
+		chapterErrorView = null
+	}
+
+	private fun showHtmlChapterError(web: PublisherHtmlView) {
+		val container = viewBinding?.readerContainer ?: return
+		val index = web.chapter
+		if (chapterErrorView?.tag == index) return
+		clearChapterError()
+		val error = web.chapterError
+		val binding = ItemErrorStateBinding.inflate(layoutInflater, container, false)
+		chapterErrorView = binding.root
+		binding.root.tag = index
+		binding.root.setBackgroundColor(backgroundColor)
+		binding.root.isClickable = true
+		binding.textViewError.text = error?.getDisplayMessage(resources) ?: getString(
+			if (web.scrollRestoreFailed) R.string.epub_restore_retry else R.string.chapter_no_content
+		)
+		binding.textViewError.setTextColor(foregroundColor)
+		binding.buttonRetry.setText((error?.let(ExceptionResolver::getResolveStringId) ?: 0).ifZero { R.string.try_again })
+		binding.buttonRetry.setOnClickListener {
+			binding.buttonRetry.isEnabled = false
+			val version = viewModel.epubNavigationVersion
+			viewLifecycleOwner.lifecycleScope.launch {
+				error?.takeIf(ExceptionResolver::canResolve)?.let { exceptionResolver.resolve(it) }
+				if (publisherHtmlView !== web || chapterErrorView !== binding.root ||
+					version != viewModel.epubNavigationVersion) return@launch
+				val state = viewModel.getCurrentState()?.takeIf { it.chapterId == chapters[index].id }
+				val offset = state?.let { ReaderState.decodeEpubOffset(it.scroll) }
+				val target = Locator(index, offset ?: lastLocator.takeIf { it.chapter == index }?.offset ?: 0)
+				withContext(Dispatchers.IO) { ensureHtmlTextLength(index) }
+				if (version != viewModel.epubNavigationVersion || publisherHtmlView !== web ||
+					chapterErrorView !== binding.root) return@launch
+				destroyHtmlView()
+				setChapterLoading(true)
+				val position = htmlRestorePosition(target, state?.page?.takeIf { isPagedMode && it >= 0 })
+				renderHtml(container, target, if (state != null && state.scroll >= 0)
+					position.copy(fraction = state.scroll.coerceIn(0, 1000) / 1000.0) else position)
+			}
+		}
+		if (web.scrollRestoreFailed && !web.chapterLoadFailed) {
+			binding.buttonSecondary.isVisible = true
+			binding.buttonSecondary.setText(R.string.epub_read_chapter_start)
+			binding.buttonSecondary.setOnClickListener {
+				if (publisherHtmlView !== web) return@setOnClickListener
+				destroyHtmlView()
+				setChapterLoading(true)
+				val start = Locator(index, 0)
+				renderHtml(container, start, htmlRestorePosition(start))
+			}
+		}
+		(container.parent as ViewGroup).addView(binding.root)
+	}
+
 	private fun destroyHtmlView() {
+		clearChapterError()
 		deferredZoomTopClearance = null
 		htmlWarmPool?.clear()
 		htmlWarmPool = null
@@ -2110,13 +2063,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val web = publisherHtmlView
 		publisherHtmlView = null
 		web?.dispose()
-	}
-
-	private fun useNativeForTextTools() {
-		if (publisherHtmlView == null) return
-		val locator = currentLocator()
-		nativeTextToolsRequested = true
-		renderMode(locator)
 	}
 
 	private fun updateHtmlStyle(debounce: Boolean = false) {
@@ -2172,6 +2118,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			append("body{background-color:$bg!important;color:$fg!important;}")
 			append("::selection{background-color:$selectionCss!important;}::highlight(dropsauce-active-selection){background-color:$selectionCss;}")
 			val decorationColor = "#%06X%02X".format(highlightColor and 0xFFFFFF, Color.alpha(highlightColor))
+			append("[data-dropsauce-decoration]{background-color:$decorationColor!important;}")
 			append("::highlight(dropsauce-bookmark){background-color:$decorationColor;}::highlight(dropsauce-spoken){background-color:$decorationColor;}")
 			append(PUBLISHER_HIDE_COMMENT_FOOTER_CSS)
 			// Publisher dimensions must never make artwork wider or taller than the reading viewport.
@@ -2249,7 +2196,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (chapters.isEmpty()) return emptyList()
 		val source = chapterContent
 		val isRemote = (source as? HybridContentSource)?.hasRemote == true
-		val html = publisherHtmlView != null || wantsHtml()
+		val html = chapters.isNotEmpty()
 		val untitled = getString(R.string.epub_untitled_chapter)
 		return withContext(Dispatchers.IO) {
 			if (!html && !isRemote) ensureChaptersLoaded(chapters.indices)
@@ -2712,13 +2659,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private class HybridContentSource(
-		private val archives: Map<File, ZipFile>,
+		private val archives: MutableMap<File, ZipFile>,
 		private val repository: MangaRepository?,
 		chapters: List<MangaChapter>,
 	) : ChapterContent {
 
 		val hasRemote: Boolean get() = repository != null
 		private val lock = Any()
+		private var closed = false
 		private val byUrl = chapters.associateBy { it.url }
 		private val rawCache = object : android.util.LruCache<String, String>(8 * 1024 * 1024) {
 			override fun sizeOf(key: String, value: String): Int = value.length * 2
@@ -2726,13 +2674,15 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 		override fun loadHtml(url: String): String {
 			val uri = url.toUri()
-			if (uri.isZipUri()) {
+			if (uri.isZipUri() && !uri.fragment.isNullOrBlank()) {
 				val entryName = uri.fragment.orEmpty()
 				return synchronized(lock) {
 					// Throw rather than return "" on a miss: an empty string reads as a legitimately
 					// empty chapter and gets cached, so one unreadable archive blanked the download for
 					// good. Failing lets the next bind retry.
-					val zip = checkNotNull(archives[File(uri.schemeSpecificPart)]) { "Archive not open: $url" }
+					check(!closed)
+					val file = File(uri.schemeSpecificPart)
+					val zip = archives.getOrPut(file) { ZipFile(file) }
 					val entry = zip.getEntry(entryName) ?: zip.getEntry(entryName.removePrefix("/"))
 					checkNotNull(entry) { "Missing entry $entryName in ${uri.schemeSpecificPart}" }
 					zip.getInputStream(entry).bufferedReader().use { reader -> reader.readText() }
@@ -2794,7 +2744,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 		override fun close() {
 			rawCache.evictAll()
-			synchronized(lock) { archives.values.forEach(ZipFile::close) }
+			synchronized(lock) {
+				closed = true
+				archives.values.forEach(ZipFile::close)
+			}
 		}
 
 		private fun resolveAgainst(baseUrl: String, value: String): String = when {

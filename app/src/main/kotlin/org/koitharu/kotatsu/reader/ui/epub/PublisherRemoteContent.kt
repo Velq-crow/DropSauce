@@ -23,7 +23,7 @@ internal class PublisherRemoteContent(
 	internal data class Resource(val mime: String, val encoding: String?, val bytes: ByteArray)
 	private data class Asset(val url: String, val stylesheet: Boolean)
 	private val assets = LruCache<String, Asset>(2048)
-	private val failures = ConcurrentHashMap.newKeySet<String>()
+	private val failures = ConcurrentHashMap<String, Throwable>()
 	// Bounded session-local cache shared by foreground requests and read-ahead.
 	// Keep the registration allow-list authoritative, even for cached assets.
 	private val prepared = object : LruCache<String, Resource>(24 * 1024 * 1024) {
@@ -33,7 +33,8 @@ internal class PublisherRemoteContent(
 	fun clearPrepared() = prepared.evictAll()
 
 	val hasChapters: Boolean get() = chapters.isNotEmpty()
-	fun failed(entry: String) = entry in failures
+	fun failed(entry: String) = failures.containsKey(entry)
+	fun failure(entry: String) = failures[entry]
 
 	fun load(entry: String): Resource? {
 		chapters[entry]?.let { url ->
@@ -46,7 +47,7 @@ internal class PublisherRemoteContent(
 				prepared.put(entry, resource)
 				resource
 			}.getOrElse {
-				failures.add(entry)
+				failures[entry] = it
 				// Never include the failed URL, exception, or source HTML in the error page.
 				Resource("text/html", "UTF-8", "<html><body><p>Unable to load chapter.</p></body></html>".toByteArray())
 			}

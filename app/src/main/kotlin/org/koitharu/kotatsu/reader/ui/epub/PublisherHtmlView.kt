@@ -90,7 +90,9 @@ internal class PublisherHtmlView(
 	private val continuous get() = !paged && epubResources.supportsContinuous && scrollUrl != null && !continuousDisabled
 	private var visibleChapter: Int = -1
 	val chapter: Int get() = originalIndices.getOrNull(visibleChapter) ?: -1
-	val chapterLoadFailed: Boolean get() =
+	private val failedChapterRequests = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+	val chapterError: Throwable? get() = urls.getOrNull(visibleChapter)?.let(epubResources::remoteChapterEntry)?.let { remote?.failure(it) }
+	val chapterLoadFailed: Boolean get() = visibleChapter in failedChapterRequests ||
 		urls.getOrNull(visibleChapter)?.let(epubResources::remoteChapterEntry)?.let { remote?.failed(it) } == true
 	var scrollRestoreFailed = false
 		private set
@@ -779,8 +781,14 @@ internal class PublisherHtmlView(
 			textZoom = 100 // Reader CSS already includes the Android sp scale.
 		}
 		webViewClient = object : WebViewClient() {
-			override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
-				epubResources.response(request.url, request.method)
+			override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+				val response = epubResources.response(request.url, request.method)
+				positions[key(request.url)]?.let { index ->
+					if (response.statusCode >= 400) failedChapterRequests.add(index) else failedChapterRequests.remove(index)
+					post { if (!disposed && visibleChapter == index && chapterLoadFailed) onProgress() }
+				}
+				return response
+			}
 
 			override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
 				if (!epubResources.isLocal(request.url)) return true

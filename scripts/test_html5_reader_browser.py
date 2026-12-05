@@ -194,6 +194,27 @@ class ReaderBrowserTests(unittest.TestCase):
         }""")
         self.assertTrue(result)
 
+    def test_older_webview_highlight_and_speech_keep_inline_links_and_offsets(self):
+        self.page.set_content('<p>Before <a href="#next">linked text</a> after.</p>')
+        self.page.evaluate("window.p = " + self.position)
+        result = self.evaluate("""() => {
+            Object.defineProperty(window,'Highlight',{value:undefined});
+            const para=document.querySelector('p'),link=para.querySelector('a'),sel=getSelection();
+            sel.setBaseAndExtent(para.firstChild,3,link.firstChild,6);
+            const mark=p.selection(document);
+            sel.setBaseAndExtent(link.firstChild,0,para.lastChild,4);
+            const spoken=p.selection(document),text=para.textContent;
+            p.decorate(document,[mark],spoken);
+            const painted=link.querySelector('[data-dropsauce-decoration]')?.textContent;
+            p.decorate(document,[mark],null);
+            const retained=link.querySelector('[data-dropsauce-decoration]')?.textContent;
+            p.decorate(document,[],null);
+            sel.setBaseAndExtent(para.firstChild,3,link.firstChild,6);
+            return [painted,retained,p.selection(document).start.anchor===mark.start.anchor,
+                para.textContent===text,link.isConnected,para.querySelectorAll('span').length];
+        }""")
+        self.assertEqual(result, ["linked text", "linked", True, True, True, 0])
+
     def test_non_edge_paragraph_teleport_is_rejected(self):
         result = self.evaluate("""() => {
             const a=document.querySelectorAll('p'),s=getSelection();

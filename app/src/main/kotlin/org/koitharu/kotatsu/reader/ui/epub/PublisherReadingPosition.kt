@@ -712,9 +712,60 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
 
  // CSS Custom Highlight ranges paint without changing text nodes, line breaks,
  // iframe measurements or the persistent reading-position index.
+ // Older WebViews can paint the same ranges using inline spans. Wrap individual
+ // text runs so a range crossing a link or emphasis keeps its original markup.
+ const inlineMarks=new WeakMap();
+ function decorateInline(d,items){
+   const previous=inlineMarks.get(d)||[],parents=new Set();
+   for(const mark of previous){
+     if(!mark.parentNode)continue;
+     parents.add(mark.parentNode);
+     mark.replaceWith(...mark.childNodes);
+   }
+   for(const parent of parents)parent.normalize();
+   cache.delete(d);
+   const intervals=new Map(),idx=index(d);
+   for(const item of items){
+     const range=textRange(d,item.start,item.end,item.text);
+     if(!range)continue;
+     const first=idx.list.indexOf(idx.byNode.get(range.startContainer));
+     const last=idx.list.indexOf(idx.byNode.get(range.endContainer));
+     for(let i=first;i>=0&&i<=last;i++){
+       const node=idx.list[i].node;
+       const start=i===first?range.startOffset:0,end=i===last?range.endOffset:node.length;
+       if(!intervals.has(node))intervals.set(node,[]);
+       intervals.get(node).push([start,end]);
+     }
+   }
+   const marks=[];
+   for(const [node,parts] of intervals){
+     const merged=[];
+     for(const part of parts.sort((a,b)=>a[0]-b[0])){
+       const last=merged[merged.length-1];
+       if(last&&last[1]>=part[0])last[1]=Math.max(last[1],part[1]);
+       else merged.push(part);
+     }
+     for(const [start,end] of merged.reverse()){
+       if(end<=start)continue;
+       if(end<node.length)node.splitText(end);
+       const text=start?node.splitText(start):node;
+       const span=d.createElement('span');
+       span.setAttribute('data-dropsauce-decoration','');
+       text.replaceWith(span);span.appendChild(text);marks.push(span);
+     }
+   }
+   inlineMarks.set(d,marks);cache.delete(d);
+ }
  function decorate(d,bookmarks,spoken){
    const w=d.defaultView,registry=w.CSS?.highlights;
-   if(!registry||typeof w.Highlight!=='function')return false;
+   const previous=painted.get(d),marksKey=JSON.stringify(bookmarks||[]),spokenKey=JSON.stringify(spoken||null);
+   if(!registry||typeof w.Highlight!=='function'){
+     if(previous?.marks!==marksKey||previous?.spoken!==spokenKey){
+       decorateInline(d,[...(bookmarks||[]),...(spoken?[spoken]:[])]);
+       painted.set(d,{marks:marksKey,spoken:spokenKey});
+     }
+     return true;
+   }
    const paint=(name,items)=>{
      const group=new w.Highlight();
      for(const item of items||[]){
@@ -723,7 +774,6 @@ internal const val PUBLISHER_TEXT_POSITION_SCRIPT = """
      }
      if(group.size)registry.set(name,group);else registry.delete(name);
    };
-   const previous=painted.get(d),marksKey=JSON.stringify(bookmarks||[]),spokenKey=JSON.stringify(spoken||null);
    if(previous?.marks!==marksKey)paint('dropsauce-bookmark',bookmarks);
    if(previous?.spoken!==spokenKey)paint('dropsauce-spoken',spoken?[spoken]:[]);
    painted.set(d,{marks:marksKey,spoken:spokenKey});

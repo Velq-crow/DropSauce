@@ -414,9 +414,6 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_EPUB_PAGED_TAP_GESTURES, false)
 		set(value) = prefs.edit { putBoolean(KEY_EPUB_PAGED_TAP_GESTURES, value) }
 
-	// HTML5 is the standard novel renderer; old opt-in values are intentionally ignored.
-	val isEpubHtmlRendererEnabled: Boolean get() = true
-
 	// Reading enhancements belong to a specific novel, not the global reader theme.
 	fun isEpubChapterTitleEnabled(mangaId: Long): Boolean =
 		prefs.getBoolean(KEY_EPUB_BOOK_CHAPTER_TITLE + mangaId, false)
@@ -1489,7 +1486,6 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_EPUB_BOOK_SCENE_BREAK = "epub_book_scene_break_"
 		const val KEY_EPUB_HIDE_TABLE_OF_CONTENTS = "epub_hide_table_of_contents"
 		const val KEY_EPUB_HIDE_CHAPTER_COMMENTS = "epub_hide_chapter_comments"
-		const val KEY_EPUB_HTML_RENDERER = "epub_html_renderer"
 		const val KEY_EPUB_PUBLISHER_STYLE = "epub_publisher_style"
 		const val KEY_EPUB_BIONIC_READING = "epub_bionic_reading"
 		const val KEY_EPUB_CHAPTER_DIVIDER = "epub_chapter_divider"

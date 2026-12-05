@@ -109,7 +109,10 @@ internal val PUBLISHER_TEXT_POSITION_SCRIPT = """
      if(a>=item.offsets.length)continue;
      const rect=rectAt(range,item,a);
      if(!rect.height||rect.bottom<=y)continue;
-     if(rect.top>=y+h)break;
+     // A caption below artwork can be visible from many different scroll positions.
+     // History stores a text offset without its inset. Let it use the chapter
+     // fraction when the next line is more than one line below the viewport top.
+     if(rect.top>=y+h||rect.top-y>rect.height)break;
      return anchor(idx,item.start+a,rect.top-y);
    }
    return {anchor:-1,inset:0,quote:''};

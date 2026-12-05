@@ -74,6 +74,23 @@ class ReaderBrowserTests(unittest.TestCase):
                 finally:
                     page.close()
 
+    def test_box_followed_by_prose_has_matching_paragraph_gaps(self):
+        source = (EPUB / "EpubReaderFragment.kt").read_text()
+        rule = re.search(r'append\("(body :where\(fieldset[^"]+)"\)', source).group(1)
+        for paged in (False, True):
+            with self.subTest(paged=paged):
+                layout = "height:600px;column-count:1;column-fill:auto;" if paged else ""
+                self.page.set_content("<style>body{" + layout + "}p{margin:0 0 24px}"
+                                      + rule.replace("$paragraphGap", "24px") + "</style>"
+                                      "<p>Before</p><fieldset><h3>Message</h3><p>Contents</p>"
+                                      "</fieldset><p>After</p>")
+                gaps = self.evaluate("""() => {
+                    const box=document.querySelector('fieldset'), rect=box.getBoundingClientRect();
+                    return [rect.top-box.previousElementSibling.getBoundingClientRect().bottom,
+                        box.nextElementSibling.getBoundingClientRect().top-rect.bottom];
+                }""")
+                self.assertEqual(gaps, [24, 24])
+
     def test_detached_epub_note_uses_printed_marker_and_original_target(self):
         self.page.set_content(
             '<p>See term².</p><a epub:type="noteref" href="#note3">[NOTE 3]</a>'

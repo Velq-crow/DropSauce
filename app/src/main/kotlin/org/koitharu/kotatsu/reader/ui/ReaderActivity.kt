@@ -28,6 +28,8 @@ import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
+import android.os.Debug
+import org.koitharu.kotatsu.core.logs.breadcrumb
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
@@ -185,6 +187,22 @@ class ReaderActivity :
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(ActivityReaderBinding.inflate(layoutInflater))
+        if (settings.isVerboseLoggingEnabled) {
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    for (seconds in listOf(0, 10, 30)) {
+                        if (seconds > 0) delay(if (seconds == 10) 10_000L else 20_000L)
+                        kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            breadcrumb("ReaderMemory") {
+                                val memory = Debug.MemoryInfo()
+                                Debug.getMemoryInfo(memory)
+                                "build=original scope=app_process secondsAfterResume=$seconds pssKiB=${memory.totalPss}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
         readerManager = ReaderManager(supportFragmentManager, viewBinding.container, settings)
         setDisplayHomeAsUp(isEnabled = true, showUpAsClose = false)
         applyTranslucentReaderBars()

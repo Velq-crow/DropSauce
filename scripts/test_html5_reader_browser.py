@@ -74,6 +74,14 @@ class ReaderBrowserTests(unittest.TestCase):
                 finally:
                     page.close()
 
+    def test_scroll_history_inside_artwork_uses_fraction_until_text_is_near(self):
+        self.page.set_content("<style>*{margin:0}img{display:block;width:100%;height:520px}"
+                              "p{font:16px/24px serif}</style><img alt=''><p>First caption</p>")
+        self.page.evaluate("window.p = " + self.position)
+        anchors = self.evaluate("""() => [280,400,520].map(y =>
+            p.capture(document,0,y,360,280,false).anchor)""")
+        self.assertEqual(anchors, [-1, -1, 0])
+
     def test_box_followed_by_prose_has_matching_paragraph_gaps(self):
         source = (EPUB / "EpubReaderFragment.kt").read_text()
         rule = re.search(r'append\("(body :where\(fieldset[^"]+)"\)', source).group(1)

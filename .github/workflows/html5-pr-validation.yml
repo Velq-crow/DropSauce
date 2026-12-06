@@ -23,7 +23,7 @@ jobs:
       - name: Checkout exact submission commit
         uses: actions/checkout@v4
         with:
-          ref: a3e00b7f9219de2304e009ae407ac44f59f0eeeb
+          ref: 40a3ddcbc9451140647b80ea8b1996bc83ed25e5
           persist-credentials: false
 
       - name: Record validated commit
@@ -65,7 +65,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: DropSauce-github-debug-a3e00b7
+          name: DropSauce-github-debug-40a3ddc
           path: app/build/outputs/apk/github/debug/*.apk
           if-no-files-found: error
           retention-days: 30
